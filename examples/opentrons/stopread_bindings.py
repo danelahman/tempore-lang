@@ -3,7 +3,10 @@
 # The plates are flat 96-well plates in C1 ("plate 1") and C2 ("plate 2"),
 # their samples in the wells of the first column. The reservoir holds the
 # stop solution (A12). Stop and Read are handled by the simulated reader of
-# the program, which performs AddStop and Note. A plate is passed as the
+# the program, which performs AddStop and Note. The plate reader is off the
+# deck: a call of Stop or Read outside the simulated reader pauses the
+# protocol for the operator to stop or read the plate in the reader, for the
+# nominal minute of the default implementation. A plate is passed as the
 # Tempore value Plate name, tempore_con_Plate(name); AddStop returns the
 # value it is given. Each function declares the nominal duration
 # of its action in seconds by tempore_elapse, the duration the virtual clock
@@ -34,3 +37,15 @@ def AddStop(ctx, plate):
 def Note(ctx, plate):
     ctx["protocol"].comment("Simulated reading of %s at 450 nm" % plate.arg)
     return ()
+
+
+def Stop(ctx, plate):
+    ctx["protocol"].pause("Stop %s in the plate reader" % plate.arg)
+    tempore_elapse(60)
+    return plate
+
+
+def Read(ctx, plate):
+    ctx["protocol"].pause("Read %s at 450 nm in the plate reader" % plate.arg)
+    tempore_elapse(60)
+    return 0

@@ -1,7 +1,7 @@
 (* Operations of a protocol under the 'time-interval' grade algebra: 'Pipette'
-   is performed by a binding function, 'Probe' only under a handler, 'Shake'
-   by its default implementation, and 'Lost' only by a definition that no run
-   uses. *)
+   and 'Shake' are performed by binding functions, 'Shake' by its default
+   implementation in the interpreter, 'Probe' only under a handler, and 'Lost'
+   only by a definition that no run uses. *)
 
 operation Pipette : nat ~> nat ! [1, 2]
 operation Probe : unit ~> nat ! [0, 1]

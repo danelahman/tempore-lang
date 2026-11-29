@@ -1,7 +1,5 @@
 module Ast = Language.Ast
 module Names = OpentronsNames
-module Reach = OpentronsReach
-module OperationSet = Reach.OperationSet
 
 type robot = Flex
 
@@ -217,30 +215,48 @@ let binding_errors ~compiled ~binding_name binding =
 (* The checks of the operations of the runs. *)
 
 (* The errors and the warnings about the operations of the runs of
-   [commands], in the order of the runs and of the operations' names; a
-   [compound] operation that a handler has a case for is neither. *)
-let operation_diagnostics ~bound ~compound commands =
-  let unbound i (run : Reach.run_operations) op =
-    let handled = OperationSet.mem op run.handled in
-    if bound op || OperationSet.mem op run.defaults || (handled && compound op)
-    then None
-    else
-      let message =
-        Printf.sprintf
-          "Operation `%s`, which run %d may perform, has neither a binding \
-           function nor a default implementation%s"
-          op (i + 1)
-          (if handled then
-             "; a handler in the run's code has a case for it, so the run \
-              fails only if it performs it outside every such handler"
-           else "")
-      in
-      Some (if handled then Either.Right message else Either.Left message)
+   [commands] on the device, in the order of the runs and of the operations'
+   names ({!Performers.runs}): an operation without a binding function that
+   no handler in the run's code has a case for is an error, and one that such
+   a handler has a case for a warning if it is atomic and neither if it is
+   [compound]. *)
+let operation_diagnostics ~bound ~compound ~binding_name commands =
+  let diagnostic (run : Performers.run) (op : Performers.operation) =
+    match op.performer with
+    | Performers.Binding | Performers.Default -> None
+    | Performers.Handler when compound op.name -> None
+    | Performers.Handler ->
+        Some
+          (Either.Right
+             (Printf.sprintf
+                "Operation `%s`, which run %d may perform, has no binding \
+                 function in %s%s; a handler in the run's code has a case for \
+                 it, so the run fails only if it performs it outside every \
+                 such handler"
+                op.name run.number binding_name
+                (if op.default then
+                   ", and its default implementation is not run on the device"
+                 else "")))
+    | Performers.Nobody when compound op.name ->
+        Some
+          (Either.Left
+             (Printf.sprintf
+                "Operation `%s`, which run %d may perform, is compound, and no \
+                 handler in the run's code has a case for it"
+                op.name run.number))
+    | Performers.Nobody ->
+        Some
+          (Either.Left
+             (Printf.sprintf
+                "Operation `%s`, which run %d may perform outside every \
+                 handler, has no binding function in %s%s"
+                op.name run.number binding_name
+                (if op.default then ": " ^ Performers.default_only else "")))
   in
-  Reach.run_operations ~bound commands
-  |> List.mapi (fun i (run : Reach.run_operations) ->
-      List.filter_map (unbound i run) (OperationSet.elements run.performed))
-  |> List.concat |> List.partition_map Fun.id
+  Performers.runs (Performers.Device bound) commands
+  |> List.concat_map (fun (run : Performers.run) ->
+      List.filter_map (diagnostic run) run.operations)
+  |> List.partition_map Fun.id
 
 (* The protocol. *)
 
@@ -251,16 +267,27 @@ let dictionary = OpentronsEmit.dictionary
 let monitor m =
   "tempore_Monitor." ^ String.uppercase_ascii (Utils.Monitor.name m)
 
-let protocol options ~operations ~compound ~binding_name ~binding commands =
-  let compiled = OpentronsEmit.compile ~operations commands in
+(* Whether the binding file [binding] defines the binding function of the
+   operation of a name, one of [operations]. *)
+let bound_by ~operations binding =
   let defined = List.map fst (top_level_names binding) in
   let declared = List.map (fun (op, _) -> Ast.OpName.string_of op) operations in
-  let bound op = List.mem op declared && List.mem op defined
+  fun op -> List.mem op declared && List.mem op defined
+
+let performers ~operations ~binding commands =
+  Performers.runs
+    (Performers.Device (bound_by ~operations binding))
+    (Performers.reachable commands)
+
+let protocol options ~operations ~compound ~binding_name ~binding commands =
+  let compiled = OpentronsEmit.compile ~operations commands in
+  let bound = bound_by ~operations binding
   and compound op =
     List.exists (fun op' -> Ast.OpName.string_of op' = op) compound
   in
   let errors, warnings =
-    operation_diagnostics ~bound ~compound (Reach.reachable commands)
+    operation_diagnostics ~bound ~compound ~binding_name
+      (Performers.reachable commands)
   in
   match binding_errors ~compiled ~binding_name binding @ errors with
   | _ :: _ as errors -> Error errors

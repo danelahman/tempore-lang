@@ -134,6 +134,7 @@ type program = {
   runs : computation list;
   datatypes : datatype list;
   operations : operation list;
+  defaults : Ast.OpNameSet.t;
   entries : Ast.VariableSet.t;
   warnings : Utils.Diagnostic.t list;
 }
@@ -1708,6 +1709,13 @@ let check ?roots ~runs ~library sources =
         (fun (operation, (argument, result_ty)) ->
           { operation; argument; result_ty })
         (Ast.OpNameMap.bindings st.performed);
+    defaults =
+      List.fold_left
+        (fun acc (cmd : _ Ast.command) ->
+          match cmd.it with
+          | Ast.OpDefault (op, _) -> Ast.OpNameSet.add op acc
+          | _ -> acc)
+        Ast.OpNameSet.empty (library @ sources);
     warnings =
       (match roots with
       | None -> []

@@ -49,7 +49,7 @@
     runtime function implementing it with the interpreter's semantics, except
     that [to_string] prints functions and handlers as [<fun>] and [<handler>].
     Only the top-level definitions that the [run] commands and the default
-    implementations use are compiled ({!OpentronsReach.reachable}).
+    implementations use are compiled ({!Performers.reachable}).
 
     {2 Operations}
 
@@ -59,11 +59,12 @@
     handlers, default implementations and binding dictionaries. An operation
     call that no handler handles calls the binding function of the operation, if
     the runtime has one, monitored against the bounds of the running time of the
-    operation if it has any other than [\[0, ∞)]; otherwise it runs the default
-    implementation of the operation declared above the [run] command, outside
-    every handler; otherwise the run ends at the call. A [delay q] delays for
-    [q] units of the program, converted to seconds by the runtime's time unit.
-*)
+    operation if it has any other than [\[0, ∞)]; otherwise, where the runtime
+    runs default implementations, as {!plain_program} does and a protocol on the
+    robot does not, it runs the default implementation of the operation declared
+    above the [run] command, outside every handler; otherwise the run ends at
+    the call. A [delay q] delays for [q] units of the program, converted to
+    seconds by the runtime's time unit. *)
 
 val runtime : string
 (** The source of the runtime. Its global names, and those of the definitions

@@ -121,11 +121,23 @@ and computation_usage (c : _ Ast.computation) =
 
 and abstraction_usage (_, c) = computation_usage c
 
-type run_operations = {
-  performed : OperationSet.t;
-  handled : OperationSet.t;
-  defaults : OperationSet.t;
+type target = Interpreter | Device of (string -> bool)
+type performer = Binding | Default | Handler | Nobody
+
+type operation = {
+  name : string;
+  performer : performer;
+  handled : bool;
+  default : bool;
 }
+
+type run = { number : int; at : Utils.Location.t; operations : operation list }
+
+let performer target ~handled ~default op =
+  match target with
+  | Device bound when bound op -> Binding
+  | Interpreter when default -> Default
+  | Device _ | Interpreter -> if handled then Handler else Nobody
 
 (* The usage of a term of usage [own] and free variables [free], with that of
    the top-level definitions among [free], by [definitions]. *)
@@ -138,23 +150,26 @@ let closed definitions own free =
     free own
 
 (* The usage [u] with that of the default implementations in [defaults] of the
-   operations it performs and [bound] does not hold of, up to a fixed point. *)
-let rec with_defaults ~bound defaults (u : usage) =
+   operations it performs and no handler of it has a case for, up to a fixed
+   point. The default implementation of an operation that a handler has a case
+   for runs only if a call escapes every such handler, which the analysis does
+   not decide; the operations it performs are left out. *)
+let rec with_defaults defaults (u : usage) =
   let u' =
     OperationSet.fold
       (fun op acc ->
         match List.assoc_opt op defaults with
-        | Some d when not (bound op) -> union acc d
-        | _ -> acc)
+        | Some d when not (OperationSet.mem op u.handled) -> union acc d
+        | Some _ | None -> acc)
       u.performed u
   in
   if OperationSet.equal u'.performed u.performed then u'
-  else with_defaults ~bound defaults u'
+  else with_defaults defaults u'
 
 (* Walking [commands] in order: the usages of the top-level definitions, with
    those of the definitions they use, and of the default implementations
    declared so far, the last first. *)
-let run_operations ~bound commands =
+let runs target commands =
   let step (definitions, defaults, runs) (cmd : _ Ast.command) =
     match cmd.it with
     | Ast.TopLet (x, e) ->
@@ -171,12 +186,26 @@ let run_operations ~bound commands =
         let u =
           closed definitions (computation_usage c) (free_in_computation c)
         in
-        let u = with_defaults ~bound defaults u in
+        let u =
+          match target with
+          | Interpreter -> with_defaults defaults u
+          | Device _ -> u
+        in
+        let operation name =
+          let handled = OperationSet.mem name u.handled
+          and default = List.mem_assoc name defaults in
+          {
+            name;
+            performer = performer target ~handled ~default name;
+            handled;
+            default;
+          }
+        in
         let run =
           {
-            performed = u.performed;
-            handled = u.handled;
-            defaults = OperationSet.of_list (List.map fst defaults);
+            number = List.length runs + 1;
+            at = cmd.at;
+            operations = List.map operation (OperationSet.elements u.performed);
           }
         in
         (definitions, defaults, run :: runs)
@@ -186,3 +215,43 @@ let run_operations ~bound commands =
     List.fold_left step (Ast.VariableMap.empty, [], []) commands
   in
   List.rev runs
+
+(* Messages. *)
+
+let describe ~device op =
+  match (op.performer, op.handled) with
+  | Binding, false -> "performed by its binding function"
+  | Default, false -> "performed by its default implementation"
+  | Binding, true ->
+      "performed by a handler of the run's code, otherwise by its binding \
+       function"
+  | Default, true ->
+      "performed by a handler of the run's code, otherwise by its default \
+       implementation"
+  | Handler, _ ->
+      "performed by a handler of the run's code only, the run failing at a \
+       call outside every such handler"
+  | Nobody, _ when not device ->
+      "no handler or default implementation, the run stopping at a call of it \
+       outside every handler"
+  | Nobody, _ when op.default ->
+      "no handler or binding function, and a default implementation that is \
+       not run on the device"
+  | Nobody, _ -> "no handler or binding function"
+
+let print_runs ~device runs ppf =
+  List.iter
+    (fun run ->
+      Format.fprintf ppf "Run %d:@." run.number;
+      match run.operations with
+      | [] -> Format.fprintf ppf "  no operations@."
+      | operations ->
+          List.iter
+            (fun op ->
+              Format.fprintf ppf "  %s: %s@." op.name (describe ~device op))
+            operations)
+    runs
+
+let default_only =
+  "it has a default implementation only, which performs it in the interpreter \
+   and not on the device"

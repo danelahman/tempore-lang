@@ -1,6 +1,6 @@
 (library
  (name arduinoBackend)
- (libraries utils language grades zarith))
+ (libraries utils language grades performers zarith))
 
 ; The files of C++, JSON and Tempore that the backend writes or reads are
 ; embedded as string literals by the generator embed/embed.exe:

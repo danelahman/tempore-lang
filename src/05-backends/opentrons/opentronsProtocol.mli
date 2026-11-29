@@ -4,7 +4,8 @@
     protocol, the runtime ({!OpentronsEmit.runtime}), the binding file, the
     compiled program ({!OpentronsEmit.compile}) and the function [run] that the
     Opentrons robot and simulator call. Run as a script, the file executes the
-    program as {!OpentronsEmit.plain_program} does, without the binding.
+    program as {!OpentronsEmit.plain_program} does, with the default
+    implementations of the operations and without the binding.
 
     {2 Binding files}
 
@@ -73,18 +74,35 @@ val protocol :
     with the binding functions of the declared operations that the binding file
     defines, the virtual clock in simulation and the clock of the host on the
     robot, the time unit and monitor policy of [options], and [protocol.delay]
-    for delays, then executes the [run] commands of the program in order: each
-    is announced by a comment, each monitored call is commented as it completes,
-    and the value of the run is commented at its end.
+    for delays, then executes the [run] commands of the program in order,
+    without their default implementations: each is announced by a comment, each
+    monitored call is commented as it completes, and the value of the run is
+    commented at its end. An operation call that neither a handler nor a binding
+    function performs ends the protocol with an error.
 
     The errors are the names the binding file must not define, the names of
     constructors and operations it uses that the compiled program does not
     declare, a missing [setup], and each operation that the code of a [run]
-    command may perform ({!OpentronsReach.val-run_operations}) that has no
-    binding function and no default implementation declared above the run and
-    that no handler in the run's code has a case for. Such an operation that a
-    handler in the run's code does have a case for is a warning instead if it is
-    atomic, since the check does not decide whether every call is inside such a
-    handler, and neither an error nor a warning if it is compound, since a
-    compound operation has neither a binding function nor a default
-    implementation and is implemented by a handler only. *)
+    command may perform ({!performers}) that has no binding function and that no
+    handler in the run's code has a case for, whether or not it has a default
+    implementation, since default implementations are not run on the device.
+    Such an operation that a handler in the run's code does have a case for is a
+    warning instead if it is atomic, since the check does not decide whether
+    every call is inside such a handler, and neither an error nor a warning if
+    it is compound, since a compound operation is performed by a handler only.
+*)
+
+val performers :
+  operations:
+    (Language.Ast.operation
+    * (Grades.Rational.t Grades.Grade.bound
+      * Grades.Rational.t Grades.Grade.bound)
+      option)
+    list ->
+  binding:string ->
+  ('rho, 'eps) Language.Ast.command list ->
+  Performers.run list
+(** [performers ~operations ~binding commands] is the operations of each [run]
+    command of the desugared [commands] with their performers on the device
+    ({!Performers.runs}), the binding functions being those of the declared
+    [operations] that the binding file [binding] defines. *)

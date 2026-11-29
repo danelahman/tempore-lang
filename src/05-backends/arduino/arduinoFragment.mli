@@ -235,6 +235,9 @@ type program = {
   runs : computation list;  (** the [run] commands, if requested, in order *)
   datatypes : datatype list;  (** those of the program and the library *)
   operations : operation list;  (** those the definitions and runs perform *)
+  defaults : Language.Ast.OpNameSet.t;
+      (** the operations with a default implementation in the library or the
+          sources, which the interpreter runs and the compiled code does not *)
   entries : Language.Ast.VariableSet.t;
       (** the top-level definitions of the sources that are entry points: those
           named by [roots]; without [roots], those that the [run] commands of

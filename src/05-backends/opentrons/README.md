@@ -17,7 +17,8 @@ A protocol consists of the `metadata` and `requirements` of the protocol,
 the runtime, the binding file, the compiled program and the function `run`
 that the robot and the simulator call. Run as a script,
 `python3 _opentrons/protocols/protocol.py`, the file executes the program as
-the interpreter does, without the binding file.
+the interpreter does, without the binding file and with the default
+implementations of the operations.
 
 The binding file, in Python, defines
 
@@ -54,8 +55,10 @@ bytes in hexadecimal, so that `Show'` is declared as
   `tuple`, and `()` the unit value. A value of a constructor `Label` is an
   instance of `tempore_con_Label`, its argument the attribute `arg`.
 - Operations. An operation call that no handler handles calls the binding
-  function of the operation, or else its default implementation, run outside
-  every handler.
+  function of the operation. Default implementations, which model the device
+  for runs without it, are not run on the robot or in the simulator; the file
+  run as a script runs them, outside every handler, in place of the binding
+  functions.
 - Delays. `delay q` calls `protocol.delay` for `q` units of duration.
 - Boxes. `box` binds the value it boxes and `unbox` the value it unboxes;
   neither generates an action.
@@ -69,13 +72,20 @@ The protocol is refused when
 - the binding file defines no `setup` or defines a reserved name,
 - the binding file uses a name `tempore_con_X` or `tempore_op_X` that names
   no constructor or operation of the program, or
-- the code of a `run` command may perform an operation that has neither a
-  binding function nor a default implementation and that no handler in that
-  code has a case for.
+- the code of a `run` command may perform an operation that has no binding
+  function and that no handler in that code has a case for, also if it has a
+  default implementation.
+
+For an operation `Pause` with a default implementation, the error reads
+
+    Error: Operation `Pause`, which run 1 may perform outside every handler,
+    has no binding function in bindings.py: it has a default implementation
+    only, which performs it in the interpreter and not on the device
 
 Such an operation that a handler does have a case for is a warning if it is
-atomic, and is accepted silently if it is compound, since a compound
-operation is implemented by handlers only.
+atomic, since a call may escape the handlers, and ends the protocol with an
+error if one does. It is accepted silently if it is compound, since a
+compound operation is performed by handlers only.
 
 ## Monitors and the time unit
 

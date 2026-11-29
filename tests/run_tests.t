@@ -8974,7 +8974,8 @@ single-dash form of the help option is not accepted.
                        under --profile, the last complete profile among them, if
                        any
     --debug            Print the inferred type schemes of the definitions of the
-                       standard library and of the files
+                       standard library and of the files, and what performs each
+                       operation that each run may perform outside its handlers
     --device           With --emit-arduino, write a PlatformIO project of the
                        device described by the given manifest, of the definitions
                        reached from its tasks

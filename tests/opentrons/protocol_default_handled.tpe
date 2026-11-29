@@ -1,0 +1,17 @@
+(* An operation of a protocol under the 'time-interval' grade algebra: 'Probe'
+   has a default implementation and no binding function, and a handler in the
+   run's code has a case for it, which performs it again outside the
+   handler. *)
+
+operation Probe : unit ~> nat ! [0, 1]
+
+default Probe () = 3
+
+let probe =
+  handler
+  | x -> x
+  | Probe () k ->
+      let n = perform Probe () in
+      continue k with n + 1
+
+run handle perform Probe () with probe

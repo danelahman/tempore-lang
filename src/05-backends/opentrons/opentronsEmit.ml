@@ -2,7 +2,6 @@ module Ast = Language.Ast
 module Const = Language.Const
 module Primitives = Language.Primitives
 module Names = OpentronsNames
-module Reach = OpentronsReach
 module VariableSet = Ast.VariableSet
 
 let runtime = Opentrons_runtime.contents
@@ -165,7 +164,10 @@ let definition_prefix ctx prefix =
 
 let bind_local ctx p =
   if ctx.in_lifted then
-    { ctx with local = VariableSet.union ctx.local (Reach.pattern_variables p) }
+    {
+      ctx with
+      local = VariableSet.union ctx.local (Performers.pattern_variables p);
+    }
   else ctx
 
 (* The variables of [free] a lifted definition takes as parameters. *)
@@ -451,7 +453,7 @@ and node ctx st (c : _ Ast.computation) =
       (st, defs, Printf.sprintf "tempore_App(%s)" (String.concat ", " es))
   | _ ->
       let name, st = fresh "c" st in
-      let params = captured ctx (Reach.free_in_computation c) in
+      let params = captured ctx (Performers.free_in_computation c) in
       let ctx' =
         {
           ctx with
@@ -469,7 +471,7 @@ and node ctx st (c : _ Ast.computation) =
 (* The continuation [(p, c)] as a Python function, lifted. *)
 and continuation ctx st (p, c) =
   let name, st = fresh "k" st in
-  let params = captured ctx (Reach.free_in_abstraction (p, c)) in
+  let params = captured ctx (Performers.free_in_abstraction (p, c)) in
   let st, param, binds = parameter ctx st p in
   let ctx' =
     {
@@ -477,7 +479,7 @@ and continuation ctx st (p, c) =
       local =
         VariableSet.union
           (VariableSet.of_list params)
-          (Reach.pattern_variables p);
+          (Performers.pattern_variables p);
       in_lifted = true;
       depth = 0;
     }
@@ -568,7 +570,7 @@ let command ctx (st, acc) (cmd : _ Ast.command) =
         } )
 
 let compile ~operations commands =
-  let commands = Reach.reachable commands in
+  let commands = Performers.reachable commands in
   let labels = Names.labels_of_commands commands in
   let ctx =
     {

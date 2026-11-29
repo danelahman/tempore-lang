@@ -11,8 +11,7 @@ context prints the commands it is given, in simulation, on the virtual clock.
 The ELISA example: the incubations and the development are delays of the
 protocol, in minutes, and each call of a binding function is checked against
 the running-time bounds its grade implies under time-interval and commented as
-it completes; each delay outside a default implementation is commented before
-it waits.
+it completes; each delay is commented before it waits.
 
   $ ../../tempore --grades time-interval --emit-opentrons elisa.py \
   >   --bind $examples/elisa_bindings.py --time-unit minutes $examples/elisa.tpe
@@ -510,21 +509,20 @@ without the binding file.
   return 0
 
 Under a grade algebra with compound operations, an atomic operation that a
-handler has a case for, with neither a binding function nor a default
-implementation, is a warning, and such a compound operation is not.
+handler has a case for, without a binding function, is a warning, and such a
+compound operation is not.
 
   $ ../../tempore --grades banked-regex-interval-symbolic --emit-opentrons atomic_handled.py \
   >   --bind protocol_bindings.py protocol_atomic_handled.tpe
-  Warning: Operation `Probe`, which run 1 may perform, has neither a binding function nor a default implementation; a handler in the run's code has a case for it, so the run fails only if it performs it outside every such handler
+  Warning: Operation `Probe`, which run 1 may perform, has no binding function in protocol_bindings.py; a handler in the run's code has a case for it, so the run fails only if it performs it outside every such handler
   Wrote _opentrons/protocols/atomic_handled.py
 
 An atomic operation that a handler in a run's code has a case for, but that
-has neither a binding function nor a default implementation, is a warning. A
-definition that no run uses is not compiled, nor are its operations checked.
+has no binding function, is a warning. A definition that no run uses is not compiled, nor are its operations checked.
 
   $ ../../tempore --grades time-interval --emit-opentrons ok.py \
   >   --bind protocol_bindings.py protocol_ok.tpe
-  Warning: Operation `Probe`, which run 2 may perform, has neither a binding function nor a default implementation; a handler in the run's code has a case for it, so the run fails only if it performs it outside every such handler
+  Warning: Operation `Probe`, which run 2 may perform, has no binding function in protocol_bindings.py; a handler in the run's code has a case for it, so the run fails only if it performs it outside every such handler
   Wrote _opentrons/protocols/ok.py
   $ simulate ok.py
   requirements: {'robotType': 'Flex', 'apiLevel': '2.30'}
@@ -538,7 +536,8 @@ definition that no run uses is not compiled, nor are its operations checked.
   comment: Tempore run 3
   comment: Tempore timeline: At 1 s: delay of 3 s
   delay(seconds=3.0)
-  delay(seconds=1.0)
+  comment: shake
+  comment: Tempore timeline: At 4 s: operation `Shake` took 1 s, within its running-time bounds [0, 5] s
   comment: pipette 2
   comment: Tempore timeline: At 5 s: operation `Pipette` took 1 s, within its running-time bounds [1, 2] s
   comment: Tempore run 3 returns 3
@@ -570,7 +569,8 @@ reported by a comment; under off it is neither checked nor recorded.
   comment: Tempore run 3
   comment: Tempore timeline: At 3 s: delay of 3 s
   delay(seconds=3.0)
-  delay(seconds=1.0)
+  comment: shake
+  comment: Tempore timeline: At 6 s: operation `Shake` took 1 s, within its running-time bounds [0, 5] s
   comment: pipette 2
   comment: Tempore timeline: At 7 s: operation `Pipette` took 3 s, outside its running-time bounds [1, 2] s
   comment: Tempore warning: Operation `Pipette` took 3 s, outside its running-time bounds [1, 2] s
@@ -589,21 +589,68 @@ reported by a comment; under off it is neither checked nor recorded.
   comment: Tempore run 3
   comment: Tempore timeline: At 3 s: delay of 3 s
   delay(seconds=3.0)
-  delay(seconds=1.0)
+  comment: shake
   comment: pipette 2
   comment: Tempore run 3 returns 3
 
-An operation that a run may perform, directly or through a definition or a
-default implementation, with neither a binding function nor a default
-implementation declared above the run, refuses the protocol.
+An operation that a run may perform outside every handler, directly or
+through a definition, without a binding function refuses the protocol, also
+if it has a default implementation, since default implementations are not run
+on the device.
 
   $ ../../tempore --grades time-interval --emit-opentrons lost.py \
   >   --bind protocol_bindings.py protocol_lost.tpe
-  Error: Operation `Lost`, which run 1 may perform, has neither a binding function nor a default implementation
-  Error: Operation `Shake`, which run 1 may perform, has neither a binding function nor a default implementation
+  Error: Operation `Lost`, which run 1 may perform outside every handler, has no binding function in protocol_bindings.py
+  Error: Operation `Read`, which run 1 may perform outside every handler, has no binding function in protocol_bindings.py: it has a default implementation only, which performs it in the interpreter and not on the device
   [1]
   $ test -e _opentrons/protocols/lost.py
   [1]
+
+Under --debug, the operations of each run are listed with what performs them
+on the device, the binding functions being those of the binding file:
+
+  $ ../../tempore --grades time-interval --no-stdlib --debug --emit-opentrons ok.py \
+  >   --bind protocol_bindings.py protocol_ok.tpe 2> /dev/null | sed -n '/Performers/,$p'
+  === Performers of the operations of the runs ===
+  Run 1:
+    Pipette: performed by its binding function
+  Run 2:
+    Probe: performed by a handler of the run's code only, the run failing at a call outside every such handler
+  Run 3:
+    Pipette: performed by its binding function
+    Shake: performed by its binding function
+  
+  Wrote _opentrons/protocols/ok.py
+  $ ../../tempore --grades time-interval --no-stdlib --debug --emit-opentrons lost.py \
+  >   --bind protocol_bindings.py protocol_lost.tpe 2> /dev/null | sed -n '/Performers/,$p'
+  === Performers of the operations of the runs ===
+  Run 1:
+    Lost: no handler or binding function
+    Read: no handler or binding function, and a default implementation that is not run on the device
+  
+
+An atomic operation with a default implementation that a handler in the run's
+code has a case for is a warning, as one without. On the device, a call that
+escapes every such handler ends the protocol with an error; run as a script,
+the protocol performs it by the default implementation, as the interpreter
+does.
+
+  $ ../../tempore --grades time-interval --emit-opentrons default_handled.py \
+  >   --bind protocol_bindings.py protocol_default_handled.tpe
+  Warning: Operation `Probe`, which run 1 may perform, has no binding function in protocol_bindings.py, and its default implementation is not run on the device; a handler in the run's code has a case for it, so the run fails only if it performs it outside every such handler
+  Wrote _opentrons/protocols/default_handled.py
+  $ simulate default_handled.py
+  requirements: {'robotType': 'Flex', 'apiLevel': '2.30'}
+  comment: setup
+  comment: Tempore run 1
+  error: tempore_UnhandledOperation: Operation `Probe` has no handler or binding function, and default implementations are not run on the device
+  $ python3 _opentrons/protocols/default_handled.py
+  === Run 1 ===
+  return 4
+  
+  $ ../../tempore --grades time-interval protocol_default_handled.tpe | head -2
+  === Run 1 ===
+  return 4
 
 A binding file may not define names with the prefixes of the runtime, the names
 of the protocol or those of the compiled program, may not use a constructor or
@@ -620,8 +667,9 @@ an operation that the program does not have, and must define setup.
   Error: protocol_bad_bindings.py, line 33: the name `tempore_con_Missing` names no constructor of the program
   Error: protocol_bad_bindings.py, line 33: the name `tempore_op_Missing` names no operation of the program
   Error: protocol_bad_bindings.py: no function `setup` is defined
-  Error: Operation `Pipette`, which run 1 may perform, has neither a binding function nor a default implementation
-  Error: Operation `Pipette`, which run 3 may perform, has neither a binding function nor a default implementation
+  Error: Operation `Pipette`, which run 1 may perform outside every handler, has no binding function in protocol_bad_bindings.py
+  Error: Operation `Pipette`, which run 3 may perform outside every handler, has no binding function in protocol_bad_bindings.py
+  Error: Operation `Shake`, which run 3 may perform outside every handler, has no binding function in protocol_bad_bindings.py: it has a default implementation only, which performs it in the interpreter and not on the device
   [1]
 
 The Flex is the only robot.

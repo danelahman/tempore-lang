@@ -777,9 +777,13 @@ let host_models input packages =
 
 (* Checks that the binding file defines the binding function of each
    operation performed that no package binds, and the safe-state hook, and
-   none of the binding functions of the packages. *)
-let check_bindings input packages (compiled : ArduinoEmit.compiled) binding_file
-    =
+   none of the binding functions of the packages. The compiled code performs
+   an operation outside every handler by its binding function only, its
+   performer on the device ({!Performers.Device}); a missing binding function
+   of an operation with a default implementation in [defaults] is noted as
+   such. *)
+let check_bindings input packages (compiled : ArduinoEmit.compiled) ~defaults
+    binding_file =
   let device = input.device in
   let provider name =
     List.find_opt (fun (p : Package.t) -> List.mem name p.bindings) packages
@@ -793,11 +797,12 @@ let check_bindings input packages (compiled : ArduinoEmit.compiled) binding_file
         | None ->
             Some
               ( Names.binding name,
-                Printf.sprintf "the operation %s" (Diagnostic.code name) ))
+                Printf.sprintf "the operation %s" (Diagnostic.code name),
+                Some (name, Ast.OpNameSet.mem op defaults) ))
       compiled.operation_types
     @
     match device.safe_state with
-    | Some hook -> [ (hook.it, "the safe state") ]
+    | Some hook -> [ (hook.it, "the safe state", None) ]
     | None -> []
   in
   Option.iter
@@ -814,16 +819,28 @@ let check_bindings input packages (compiled : ArduinoEmit.compiled) binding_file
           | _ -> ())
         compiled.operation_types)
     binding_file;
+  (* The note on a missing binding function of an operation with a default
+     implementation, of performer [Nobody] on the device. *)
+  let notes = function
+    | Some (op, true) ->
+        [
+          Printf.sprintf
+            "%s, which the tasks may perform outside every handler, has no \
+             binding function: %s"
+            (Diagnostic.code op) Performers.default_only;
+        ]
+    | Some (_, false) | None -> []
+  in
   List.iter
-    (fun (id, what) ->
+    (fun (id, what, op) ->
       match binding_file with
       | Some (name, base, text) ->
           if not (mentions text id) then
-            Error.compilation ~loc:name.at
+            Error.error ~loc:name.at ~notes:(notes op) Diagnostic.Compilation
               "The binding file `%s` does not define the function `%s` of %s"
               base id what
       | None ->
-          Error.compilation ~loc:device.at
+          Error.error ~loc:device.at ~notes:(notes op) Diagnostic.Compilation
             "The function `%s` of %s needs a binding file, the member \
              `bindings` of the manifest"
             id what)
@@ -877,7 +894,7 @@ let files input (program : F.program) =
   in
   let binding_file = binding_file input packages in
   let host_models = host_models input packages in
-  check_bindings input packages compiled binding_file;
+  check_bindings input packages compiled ~defaults:program.defaults binding_file;
   let src files = List.map (fun (path, text) -> ("src/" ^ path, text)) files in
   let host files =
     List.map (fun (path, text) -> (host_directory ^ path, text)) files

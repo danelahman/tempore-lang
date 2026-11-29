@@ -319,6 +319,11 @@ outside it.
 
 An operation that no code performs outside all handlers needs no binding.
 See [`tests/arduino/handlers.tpe`](../../../tests/arduino/handlers.tpe).
+Every other operation needs a binding, from a package or the binding file,
+also if it has a default implementation: the compiled code, on the device and
+in the host simulation, does not run default implementations, which model the
+device for the interpreter. A missing binding function of an operation with a
+default implementation is refused with a note saying so.
 
 ### Typing of the tasks
 

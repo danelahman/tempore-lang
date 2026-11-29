@@ -80,6 +80,10 @@ effect variable is qualified by the image of the variable:
   chores :
     unit → unit ! [60, 90]
   
+  === Performers of the operations of the runs ===
+  Run 1:
+    Clean: performed by its default implementation
+  
   === Run 1 ===
   return 3
   State: [

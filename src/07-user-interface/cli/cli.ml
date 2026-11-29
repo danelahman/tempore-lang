@@ -329,7 +329,8 @@ let parse_args_to_config () =
            ( "--debug",
              Arg.Set debug,
              " Print the inferred type schemes of the definitions of the \
-              standard library and of the files" );
+              standard library and of the files, and what performs each \
+              operation that each run may perform outside its handlers" );
            ( "--device",
              Arg.String (fun filename -> device := Some filename),
              " With --emit-arduino, write a PlatformIO project of the device \
@@ -1194,7 +1195,27 @@ let run_with (module GS : Grades.GradeSystem.S) config =
       print_definitions
         ~skip:(List.length (definitions program.library))
         program.loaded;
-      Format.printf "@."
+      Format.printf "@.";
+      (* What performs the operations of the runs: on the device under --bind,
+         and else in the interpreter; a binding file that cannot be read is
+         reported by the emission. *)
+      let binding =
+        Option.bind config.bind (fun name ->
+            try Some (In_channel.with_open_text name In_channel.input_all)
+            with Sys_error _ -> None)
+      in
+      if config.emit_arduino = None then begin
+        let device, runs =
+          match (config.emit_opentrons, binding) with
+          | Some _, Some binding ->
+              ( true,
+                OpentronsBackend.OpentronsProtocol.performers
+                  ~operations:program.operations ~binding program.commands )
+          | _ -> (false, Performers.runs Performers.Interpreter program.commands)
+        in
+        Format.printf "=== Performers of the operations of the runs ===@.%t@."
+          (Performers.print_runs ~device runs)
+      end
     end;
     (* loading the files has typechecked every command, the [run]s included *)
     match (Option.map emit_path config.emit_opentrons, config.bind) with

@@ -249,6 +249,19 @@ binding functions, and the safe-state hook must be mentioned too:
                                                                                                      ^^^^^^^^^^^^^
   Compilation error: The binding file `partial.cpp` does not define the function `binding_Blink` of the operation `Blink`
   exit 1
+
+A default implementation does not stand in for a missing binding function, as
+the compiled code does not run default implementations:
+
+  $ { cat toy/toy.tpe; printf 'default Blink _ = delay 0.3\n'; } > defaulted.tpe
+  $ printf '{ "board": "esp32-devkit", "tasks": [ { "function": "blinker", "kind": "free" } ], "bindings": "partial.cpp" }\n' > m.json
+  $ reject m.json defaulted.tpe
+  File "m.json", line 1, characters 95-108:
+  1 | { "board": "esp32-devkit", "tasks": [ { "function": "blinker", "kind": "free" } ], "bindings": "partial.cpp" }
+                                                                                                     ^^^^^^^^^^^^^
+  Compilation error: The binding file `partial.cpp` does not define the function `binding_Blink` of the operation `Blink`
+    Note: `Blink`, which the tasks may perform outside every handler, has no binding function: it has a default implementation only, which performs it in the interpreter and not on the device
+  exit 1
   $ printf '{ "board": "esp32-devkit", "tasks": [ { "function": "blinker", "kind": "free" } ], "bindings": "toy/toy_bindings.cpp", "safe_state": "motors_off" }\n' > m.json
   $ reject m.json
   File "m.json", line 1, characters 95-117:

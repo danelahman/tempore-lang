@@ -123,7 +123,12 @@ Command-line options:
 - `--typecheck-only` typechecks the files without running them.
 - `--no-stdlib` skips importing the standard library.
 - `--debug` also prints the inferred type schemes of the top-level definitions
-  of the standard library and of the `.tpe` files passed on the command line.
+  of the standard library and of the `.tpe` files passed on the command line,
+  and, for each run, what performs each operation it may perform outside its
+  handlers: a handler of the run's code, its binding function (under
+  `--bind`), its default implementation, or nothing, in which case the run
+  stops at such a call. The list is information only: the analysis does not
+  decide which calls a run makes.
 - `--timeline` prints the [timeline](#interpreter) of each run after its result,
   as a table, with long grades shortened. 
 - `--timeline-full` prints the timeline with the grades in full.
@@ -493,6 +498,13 @@ Where operations declare running-time bounds:
   grades](#timed-regex-grades)).
 
 Elsewhere, a default's grade must be a sub-grade of the operation's grade.
+
+A default models the device for runs without it: the interpreter runs it, as
+does a compiled Opentrons program run without its binding file. On a device an
+operation is performed by its binding function only. The Opentrons and Arduino
+backends refuse a protocol or a project in which a run or a task may perform,
+outside every handler, an atomic operation without a binding function, also
+when the operation has a default.
 
 ## Recursion
 

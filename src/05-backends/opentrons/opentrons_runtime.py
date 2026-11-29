@@ -50,13 +50,21 @@ class tempore_Stuck(Exception):
 
 class tempore_UnhandledOperation(Exception):
     """A call of an operation that no handler, binding function or default
-    implementation handles."""
+    implementation handles, default implementations being run if
+    `defaults`."""
 
-    def __init__(self, op, arg):
-        super().__init__(
-            "Operation `%s` has no handler, binding function or default "
-            "implementation" % op
-        )
+    def __init__(self, op, arg, defaults=True):
+        if defaults:
+            message = (
+                "Operation `%s` has no handler, binding function or default "
+                "implementation" % op
+            )
+        else:
+            message = (
+                "Operation `%s` has no handler or binding function, and "
+                "default implementations are not run on the device" % op
+            )
+        super().__init__(message)
         self.op = op
         self.arg = arg
 
@@ -494,7 +502,8 @@ def tempore_execute(
     """The value the computation `comp` returns, its unhandled operations
     performed by their binding functions in `tempore_rt` or else their default
     implementations in `defaults`, a mapping from operations to functions
-    from the argument to a computation.
+    from the argument to a computation, or None if default implementations
+    are not run.
 
     The state is the current computation and its evaluation context, split at
     the handlers into segments: `frames`, the frames inside the innermost
@@ -511,6 +520,7 @@ def tempore_execute(
     implementation outside every handler and then continues, or else raises
     tempore_UnhandledOperation. A delay delays by `tempore_rt.delay`;
     `running` counts the default implementations that have not returned."""
+    run_defaults = defaults is not None
     if defaults is None:
         defaults = {}
     frames = None
@@ -562,7 +572,7 @@ def tempore_execute(
                 running += 1
                 comp = defaults[op](comp.arg)
             else:
-                raise tempore_UnhandledOperation(op, comp.arg)
+                raise tempore_UnhandledOperation(op, comp.arg, run_defaults)
         elif cls is tempore_Resume:
             outside = frames
             captured = comp.cont.segments
@@ -1218,10 +1228,11 @@ class tempore_Run:
         self.defaults = defaults
 
 
-def tempore_execute_run(run: tempore_Run) -> object:
+def tempore_execute_run(run: tempore_Run, defaults: bool = True) -> object:
     """The value of the run command `run`, executed by the runtime
-    `tempore_rt`."""
-    return tempore_execute(run.comp(), run.defaults)
+    `tempore_rt`, with the default implementations declared above it if
+    `defaults`, and else with none."""
+    return tempore_execute(run.comp(), run.defaults if defaults else None)
 
 
 # The exit code of a program whose run has failed, as that of the
@@ -1290,12 +1301,14 @@ def tempore_run_protocol(
 ) -> None:
     """Executes the run commands `runs` in order as the Opentrons protocol
     `protocol`, the binding functions `binding`, by operation, given the
-    context `setup(protocol)` returns. In simulation the clock is virtual,
-    and on the robot it is the monotonic clock of the host. A delay calls
-    `protocol.delay`, and a warning of a monitor `protocol.comment`. Each
-    run is announced by a comment, each monitored call is commented as it
-    completes, each delay outside every default implementation before it
-    waits, and the value of the run is commented at its end; an error of
+    context `setup(protocol)` returns; default implementations are not run,
+    so that an operation call that neither a handler nor a binding function
+    handles ends the protocol with an error. In simulation the clock is
+    virtual, and on the robot it is the monotonic clock of the host. A delay
+    calls `protocol.delay`, and a warning of a monitor `protocol.comment`.
+    Each run is announced by a comment, each monitored call is commented as
+    it completes, each delay before it waits, and the value of the run is
+    commented at its end; an error of
     a run, a violation of running-time bounds under the policy ABORT
     included, ends the protocol with that error, after the comment of the
     call that violated them."""
@@ -1321,7 +1334,7 @@ def tempore_run_protocol(
     )
     for number, run in enumerate(runs, 1):
         protocol.comment("Tempore run %d" % number)
-        value = tempore_execute_run(run)
+        value = tempore_execute_run(run, defaults=False)
         protocol.comment(
             "Tempore run %d returns %s" % (number, tempore_to_string(value))
         )
