@@ -98,122 +98,23 @@ let duration_of_string option s =
 
 let accepted_grade_names = List.map fst Grades.GradeRegistry.grade_modules
 
-(* The number of characters of the UTF-8 string [s]. *)
-let char_length s =
-  String.fold_left
-    (fun n c -> if Char.code c land 0xC0 = 0x80 then n else n + 1)
-    0 s
-
-(* Greedy line filling of the words of [text] to lines of at most [width]
-   columns: the first line starts at column [first], the following lines at
-   column [indent]. Lines are broken at spaces only, and a word wider than
-   the line stands alone. *)
-let wrap ~width ~first ~indent text =
-  let words = List.filter (( <> ) "") (String.split_on_char ' ' text) in
-  let rec fill column line = function
-    | [] -> [ line ]
-    | w :: ws when line = "" -> fill (column + char_length w) w ws
-    | w :: ws when column + 1 + char_length w <= width ->
-        fill (column + 1 + char_length w) (line ^ " " ^ w) ws
-    | w :: ws -> line :: fill (indent + char_length w) w ws
-  in
-  String.concat ("\n" ^ String.make indent ' ') (fill first "" words)
-
-(* The width of the help text, in columns. *)
-let help_width = 80
-
-(* The accepted grades, one per line and grouped as the web selector groups
-   them, each with its title in a column after the longest name and, for a
-   regular grade, its representation and inclusion test on an indented line
-   below; indented beneath the "--grades" entry of [Arg]'s aligned option
-   list. *)
-let accepted_grades_help =
-  let listed = Grades.GradeRegistry.listed in
-  let width =
-    List.fold_left max 0
-      (List.concat_map
-         (fun g -> List.map (fun (name, _) -> String.length name) (listed g))
-         Grades.GradeRegistry.groups)
-  in
-  let line (name, (info : Grades.GradeRegistry.info)) =
-    let title_column = 8 + width + 1 in
-    Printf.sprintf "\n        %-*s %s%s" width name
-      (wrap ~width:help_width ~first:title_column ~indent:title_column
-         info.title)
-      (match info.implementation with
-      | Some i ->
-          Printf.sprintf "\n            %s"
-            (wrap ~width:help_width ~first:12 ~indent:12
-               (Printf.sprintf "%s; inclusion by %s" i.representation_short
-                  i.inclusion_short))
-      | None -> "")
-  in
-  let group (g : Grades.GradeRegistry.group) =
-    match listed g with
-    | [] -> ""
-    | grades ->
-        Printf.sprintf "\n      %s:%s" g.label
-          (String.concat "" (List.map line grades))
-  in
-  String.concat "" (List.map group Grades.GradeRegistry.groups)
-  ^ "\n      "
-  ^ wrap ~width:help_width ~first:6 ~indent:6
-      "Further implementations of the regular grades, kept for benchmarking, \
-       are accepted by --grades with the suffixes -letter-automata, \
-       -symbolic-by-letters and -letter-derivatives in place of -symbolic, and \
-       -rational-automata in place of -rational-symbolic."
-
-(* The accepted resource grades, grouped by resource algebra in the order of
-   the registry, each with one clause per set of effect grade algebras of
-   --grades sharing a description; the algebras ending in "-rational" whose
-   clauses are those of the algebra without the suffix, over the "-rational"
-   effect algebras, are listed together in a closing entry. Indented as
-   [accepted_grades_help]. *)
-let accepted_resource_grades_help =
-  let groups = Grades.GradeSystemRegistry.by_resources in
-  let suffix = "-rational" in
-  let base name =
-    if String.ends_with ~suffix name then
-      Some (String.sub name 0 (String.length name - String.length suffix))
-    else None
-  in
-  let counterpart clauses =
-    List.map
-      (fun (effects, m) -> (List.map (fun e -> e ^ suffix) effects, m))
-      clauses
-  in
-  let bundled (name, clauses) =
-    match Option.bind (base name) (fun b -> List.assoc_opt b groups) with
-    | Some base_clauses -> counterpart base_clauses = clauses
-    | None -> false
-  in
-  let plain, rational = List.partition (fun g -> not (bundled g)) groups in
-  let entry name body = Printf.sprintf "\n        %s%s" name body in
-  let alternatives effects =
-    match List.rev effects with
-    | [] -> ""
-    | [ e ] -> e
-    | last :: before -> String.concat ", " (List.rev before) ^ " or " ^ last
-  in
-  let clause (effects, description) =
-    "\n            "
-    ^ wrap ~width:help_width ~first:12 ~indent:12
-        (Printf.sprintf "with --grades %s: %s" (alternatives effects)
-           description)
-  in
-  let listing (name, clauses) =
-    entry name (String.concat "" (List.map clause clauses))
-  in
-  let closing =
-    match rational with
-    | [] -> ""
-    | _ ->
-        entry
-          (wrap ~width:help_width ~first:8 ~indent:8
-             (String.concat ", " (List.map fst rational)))
-          "\n            as above, with the -rational algebras of --grades"
-  in
-  String.concat "" (List.map listing plain) ^ closing
+(* The help requested by a list of command-line arguments, if any: [Some
+   None] for "--help" not followed by a topic, and [Some (Some t)] for
+   "--help t" or "--help=t", by the first of these arguments. An argument
+   after "--help" is taken for a topic unless it is an option or a ".tpe"
+   file. *)
+let rec help_request = function
+  | [] -> None
+  | "--help" :: next :: _
+    when not
+           (String.starts_with ~prefix:"-" next
+           || String.ends_with ~suffix:".tpe" next) ->
+      Some (Some next)
+  | "--help" :: _ -> Some None
+  | arg :: _ when String.starts_with ~prefix:"--help=" arg ->
+      let start = String.length "--help=" in
+      Some (Some (String.sub arg start (String.length arg - start)))
+  | _ :: rest -> help_request rest
 
 let parse_args_to_config () =
   let filenames = ref []
@@ -244,6 +145,7 @@ let parse_args_to_config () =
   and monitor = ref None
   and simulate = ref false
   and simulator = ref None in
+  let program = Sys.argv.(0) in
   let choice option values reference value =
     match List.assoc_opt value values with
     | Some v -> reference := Some v
@@ -253,221 +155,234 @@ let parse_args_to_config () =
              (Printf.sprintf "option '%s': '%s' is not one of %s" option value
                 (String.concat ", " (List.map fst values))))
   in
-  let usage = "Run Tempore as '" ^ Sys.argv.(0) ^ " [filename.tpe] ...'\n"
-  and anonymous filename = filenames := filename :: !filenames
-  (* The options, in alphabetical order. [--help] is listed rather than left
-     to [Arg] to add, which would put it last; it refers back to the list to
-     print it, hence the reference. *)
-  and options = ref [] in
-  (* Fills the description of each option to [help_width] columns, with a
-     hanging indent at the column [Arg.align] puts the descriptions at; the
-     lines after the first newline of a description are already filled. *)
-  let fill_descriptions specs =
-    let key_width =
-      List.fold_left (fun n (key, _, _) -> max n (String.length key)) 0 specs
-    in
-    let column = 2 + key_width + 2 in
-    List.map
-      (fun (key, spec, doc) ->
-        match String.index_opt doc '\n' with
-        | _ when doc = "" -> (key, spec, doc)
-        | index ->
-            let head, tail =
-              match index with
-              | Some i ->
-                  (String.sub doc 0 i, String.sub doc i (String.length doc - i))
-              | None -> (doc, "")
-            in
-            ( key,
-              spec,
-              " "
-              ^ wrap ~width:help_width ~first:column ~indent:column
-                  (String.trim head)
-              ^ tail ))
-      specs
+  let entry ?(metavar = "") ?summary ?(also = []) section key doc spec =
+    { CliHelp.key; metavar; sections = (section, also); summary; doc; spec }
   in
-  options :=
-    Arg.align
-      (fill_descriptions
-         [
-           ( "--api-level",
-             Arg.String (fun level -> api_level := Some level),
-             " Set the apiLevel of the protocol written with --bind (default: \
-              2.30)" );
-           ( "--bind",
-             Arg.String (fun filename -> bind := Some filename),
-             " With --emit-opentrons, write an Opentrons protocol whose \
-              operations are performed by the functions of the given Python \
-              binding file" );
-           ( "--board",
-             Arg.String
-               (fun name ->
-                 if List.mem name ArduinoBackend.ArduinoBoard.names then
-                   board := Some name
-                 else
-                   raise
-                     (Arg.Bad
-                        (Printf.sprintf
-                           "option '--board': '%s' is not one of %s" name
-                           (String.concat ", " ArduinoBackend.ArduinoBoard.names)))),
-             " With --package, type the program under the running-time bounds \
-              of the operations of the packages on the given board of the \
-              Arduino backend, where they give them (default: the bounds of \
-              their declarations); a device written with --device has the \
-              board of its manifest" );
-           ( "--build",
-             Arg.Set build,
-             " Build the project written with --device with PlatformIO, \
-              passing its output through and exiting with its exit code" );
-           ( "--capture",
-             Arg.String
-               (fun s -> capture := Some (duration_of_string "--capture" s)),
-             " After --upload, or without an upload with --device, read the \
-              serial port of --port at the baud rate of the board for the \
-              given number of seconds, printing its lines, and then, under \
-              --profile, the last complete profile among them, if any" );
-           ( "--debug",
-             Arg.Set debug,
-             " Print the inferred type schemes of the definitions of the \
-              standard library and of the files, and what performs each \
-              operation that each run may perform outside its handlers" );
-           ( "--device",
-             Arg.String (fun filename -> device := Some filename),
-             " With --emit-arduino, write a PlatformIO project of the device \
-              described by the given manifest, of the definitions reached from \
-              its tasks" );
-           ( "--emit-arduino",
-             Arg.String (fun directory -> emit_arduino := Some directory),
-             " Typecheck the files and write them, compiled to C++, to the \
-              given directory, without running them; a name without a \
-              directory component names a directory in _arduino/projects" );
-           ( "--emit-opentrons",
-             Arg.String (fun filename -> emit_opentrons := Some filename),
-             " Typecheck the files and write them, compiled to direct-style \
-              Python, to the given file, without running them; the handlers \
-              the runs use must be tail-resumptive, and a file name without a \
-              directory names a file in _opentrons/protocols" );
-           ( "--grades",
-             Arg.Set_string grades,
-             Printf.sprintf
-               " Select the grade algebra (default: %s); accepted:%s"
-               Grades.GradeRegistry.default_name accepted_grades_help );
-           ( "--help",
-             Arg.Unit
-               (fun () -> raise (Arg.Help (Arg.usage_string !options usage))),
-             " Display this list of options" );
-           ( "--host-runs",
-             Arg.Set host_runs,
-             " With --emit-arduino, also compile the run commands, and write a \
-              main program for the host that executes them and prints their \
-              results as the interpreter does" );
-           ( "--host-simulate",
-             Arg.String
-               (fun s ->
-                 host_simulate := Some (duration_of_string "--host-simulate" s)),
-             " With --device, build the project for the host with c++ and run \
-              its tasks for the given number of seconds of simulated time, \
-              printing the log of the device with the events of its tasks" );
-           ( "--monitor",
-             Arg.String (choice "--monitor" Utils.Monitor.policies monitor),
-             " Set what a protocol written with --bind or a device written \
-              with --device does when an operation's running time is outside \
-              its bounds, or a step of a periodic task takes its period or \
-              longer: abort, warn or off (default: abort)" );
-           ( "--no-stdlib",
-             Arg.Clear use_stdlib,
-             " Do not load the standard library" );
-           ( "--package",
-             Arg.String
-               (fun name ->
-                 if List.mem name ArduinoBackend.ArduinoPackage.names then
-                   packages := name :: !packages
-                 else
-                   raise
-                     (Arg.Bad
-                        (Printf.sprintf
-                           "option '--package': '%s' is not one of %s" name
-                           (String.concat ", "
-                              ArduinoBackend.ArduinoPackage.names)))),
-             " Load the declarations of the operations of the given peripheral \
-              package of the Arduino backend before the files, so that the \
-              program may perform them, run by their default implementations; \
-              repeatable; the packages of a device written with --device are \
-              those of its manifest" );
-           ( "--pio",
-             Arg.String (fun path -> pio := Some path),
-             " Use the given executable as the PlatformIO of --build and \
-              --upload (default: pio on the PATH, or else in _arduino/venv)" );
-           ( "--port",
-             Arg.String (fun name -> port := Some name),
-             " Upload through the given serial port under --upload (default: \
-              the port PlatformIO detects), and read it under --capture" );
-           ( "--profile",
-             Arg.Set profile,
-             " Build the project written with --device with the profile of the \
-              running times of its operations and periodic tasks, logged every \
-              5 seconds in place of the trace under --host-simulate" );
-           ( "--resource-grades",
-             Arg.String (fun name -> resource_grades := Some name),
-             " Select the grade algebra of the grades of boxes and box types \
-              (default: the algebra of --grades); accepted:"
-             ^ accepted_resource_grades_help );
-           ( "--robot",
-             Arg.String
-               (choice "--robot"
-                  OpentronsBackend.OpentronsProtocol.[ ("flex", Flex) ]
-                  robot),
-             " Set the robot of the protocol written with --bind: flex \
-              (default: flex)" );
-           ( "--simulate",
-             Arg.Set simulate,
-             " Run the Opentrons simulator on the protocol written with \
-              --bind, passing its run log through and exiting with its exit \
-              code" );
-           ( "--simulator",
-             Arg.String (fun path -> simulator := Some path),
-             " Use the given executable as the Opentrons simulator of \
-              --simulate (default: opentrons_simulate on the PATH, or else in \
-              _opentrons)" );
-           ( "--time-unit",
-             Arg.String (fun s -> time_unit := Some (time_unit_of_string s)),
-             " Set the length of a unit of duration of the protocol written \
-              with --bind: seconds, minutes, hours or a positive number of \
-              seconds (default: seconds)" );
-           ( "--timeline",
-             Arg.Set timeline,
-             " Print the timeline of each run after its result: its delays and \
-              calls of operations performed by their default implementations, \
-              with the events of these indented below them, each with its \
-              grade, and the resources boxed, with their grades, and unboxed, \
-              each row with the grade accumulated before it; long grades are \
-              shortened" );
-           ( "--timeline-full",
-             Arg.Set timeline_full,
-             " Print the timelines of --timeline with their grades in full; \
-              implies --timeline" );
-           ( "--typecheck-only",
-             Arg.Set typecheck_only,
-             " Typecheck the files without running them" );
-           ( "--upload",
-             Arg.Set upload,
-             " Build the project written with --device with PlatformIO and \
-              upload it to the board, passing its output through and exiting \
-              with its exit code" );
-           (* [Arg] would otherwise add a single-dash "-help" alongside "--help";
-           listing it here with an empty doc string keeps it out of the help
-           text and makes it fail like any other unknown option. *)
+  (* The options, each listed with its description in the sections of the
+     help that it names; each section lists its options in the order of the
+     table. [Arg]'s own help is not used, and [--help] is handled before
+     parsing. *)
+  let table =
+    CliHelp.
+      [
+        entry Running "--typecheck-only"
+          "Typecheck the files without running them" (Arg.Set typecheck_only);
+        entry Running "--debug"
+          "Print the inferred type schemes of the definitions of the standard \
+           library and of the files, and what performs each operation that \
+           each run may perform outside its handlers"
+          (Arg.Set debug);
+        entry Running "--timeline"
+          "Print the timeline of each run after its result: its delays and \
+           calls of operations performed by their default implementations, \
+           with the events of these indented below them, each with its grade, \
+           and the resources boxed, with their grades, and unboxed, each row \
+           with the grade accumulated before it; long grades are shortened"
+          (Arg.Set timeline);
+        entry Running "--timeline-full"
+          "Print the timelines of --timeline with their grades in full; \
+           implies --timeline"
+          (Arg.Set timeline_full);
+        entry Running "--no-stdlib" "Do not load the standard library"
+          (Arg.Clear use_stdlib);
+        (let doc =
+           Printf.sprintf "Select the grade algebra (default: %s)"
+             Grades.GradeRegistry.default_name
+         in
+         entry Grades "--grades" ~metavar:"NAME" ~summary:doc doc
+           (Arg.Set_string grades));
+        (let doc =
+           "Select the grade algebra of the grades of boxes and box types \
+            (default: the algebra of --grades)"
+         in
+         entry Grade_systems "--resource-grades" ~metavar:"NAME" ~summary:doc
+           doc
+           (Arg.String (fun name -> resource_grades := Some name)));
+        entry Opentrons "--emit-opentrons" ~metavar:"FILE"
+          ~summary:"Compile the files to Python"
+          "Typecheck the files and write them, compiled to direct-style \
+           Python, to FILE, without running them; the handlers the runs use \
+           must be tail-resumptive, and a file name without a directory names \
+           a file in _opentrons/protocols"
+          (Arg.String (fun filename -> emit_opentrons := Some filename));
+        entry Opentrons "--bind" ~metavar:"FILE"
+          "With --emit-opentrons, write an Opentrons protocol whose operations \
+           are performed by the functions of the Python binding file FILE"
+          (Arg.String (fun filename -> bind := Some filename));
+        entry Opentrons "--time-unit" ~metavar:"UNIT"
+          "Set the length of a unit of duration of the protocol written with \
+           --bind: seconds, minutes, hours or a positive number of seconds \
+           (default: seconds)"
+          (Arg.String (fun s -> time_unit := Some (time_unit_of_string s)));
+        entry Arduino "--emit-arduino" ~metavar:"DIR"
+          ~summary:"Compile the files to C++"
+          "Typecheck the files and write them, compiled to C++, to the \
+           directory DIR, without running them; a name without a directory \
+           component names a directory in _arduino/projects"
+          (Arg.String (fun directory -> emit_arduino := Some directory));
+        entry Arduino "--device" ~metavar:"FILE"
+          "With --emit-arduino, write a PlatformIO project of the device \
+           described by the manifest FILE, of the definitions reached from its \
+           tasks"
+          (Arg.String (fun filename -> device := Some filename));
+        entry Arduino "--package" ~metavar:"NAME"
+          "Load the declarations of the operations of the peripheral package \
+           NAME of the Arduino backend before the files, so that the program \
+           may perform them, run by their default implementations; repeatable; \
+           the packages of a device written with --device are those of its \
+           manifest"
+          (Arg.String
+             (fun name ->
+               if List.mem name ArduinoBackend.ArduinoPackage.names then
+                 packages := name :: !packages
+               else
+                 raise
+                   (Arg.Bad
+                      (Printf.sprintf
+                         "option '--package': '%s' is not one of %s" name
+                         (String.concat ", " ArduinoBackend.ArduinoPackage.names)))));
+        entry Arduino "--board" ~metavar:"NAME"
+          "With --package, type the program under the running-time bounds of \
+           the operations of the packages on the board NAME of the Arduino \
+           backend, where they give them (default: the bounds of their \
+           declarations); a device written with --device has the board of its \
+           manifest"
+          (Arg.String
+             (fun name ->
+               if List.mem name ArduinoBackend.ArduinoBoard.names then
+                 board := Some name
+               else
+                 raise
+                   (Arg.Bad
+                      (Printf.sprintf "option '--board': '%s' is not one of %s"
+                         name
+                         (String.concat ", " ArduinoBackend.ArduinoBoard.names)))));
+        entry Arduino "--host-runs"
+          "With --emit-arduino, also compile the run commands, and write a \
+           main program for the host that executes them and prints their \
+           results as the interpreter does"
+          (Arg.Set host_runs);
+        entry Arduino "--host-simulate" ~metavar:"SECONDS"
+          "With --device, build the project for the host with c++ and run its \
+           tasks for SECONDS seconds of simulated time, printing the log of \
+           the device with the events of its tasks"
+          (Arg.String
+             (fun s ->
+               host_simulate := Some (duration_of_string "--host-simulate" s)));
+        entry Arduino "--profile"
+          "Build the project written with --device with the profile of the \
+           running times of its operations and periodic tasks, logged every 5 \
+           seconds in place of the trace under --host-simulate"
+          (Arg.Set profile);
+        entry Opentrons "--monitor" ~metavar:"POLICY" ~also:[ Arduino ]
+          "Set what a protocol written with --bind or a device written with \
+           --device does when an operation's running time is outside its \
+           bounds, or a step of a periodic task takes its period or longer: \
+           abort, warn or off (default: abort)"
+          (Arg.String (choice "--monitor" Utils.Monitor.policies monitor));
+        entry Opentrons "--api-level" ~metavar:"LEVEL"
+          "Set the apiLevel of the protocol written with --bind (default: 2.30)"
+          (Arg.String (fun level -> api_level := Some level));
+        entry Opentrons "--robot" ~metavar:"ROBOT"
+          "Set the robot of the protocol written with --bind: flex (default: \
+           flex)"
+          (Arg.String
+             (choice "--robot"
+                OpentronsBackend.OpentronsProtocol.[ ("flex", Flex) ]
+                robot));
+        entry Opentrons "--simulate"
+          "Run the Opentrons simulator on the protocol written with --bind, \
+           passing its run log through and exiting with its exit code"
+          (Arg.Set simulate);
+        entry Opentrons "--simulator" ~metavar:"FILE"
+          "Use the executable FILE as the Opentrons simulator of --simulate \
+           (default: opentrons_simulate on the PATH, or else in _opentrons)"
+          (Arg.String (fun path -> simulator := Some path));
+        entry Arduino "--build"
+          "Build the project written with --device with PlatformIO, passing \
+           its output through and exiting with its exit code"
+          (Arg.Set build);
+        entry Arduino "--upload"
+          "Build the project written with --device with PlatformIO and upload \
+           it to the board, passing its output through and exiting with its \
+           exit code"
+          (Arg.Set upload);
+        entry Arduino "--port" ~metavar:"PORT"
+          "Upload through the serial port PORT under --upload (default: the \
+           port PlatformIO detects), and read it under --capture"
+          (Arg.String (fun name -> port := Some name));
+        entry Arduino "--capture" ~metavar:"SECONDS"
+          "After --upload, or without an upload with --device, read the serial \
+           port of --port at the baud rate of the board for SECONDS seconds, \
+           printing its lines, and then, under --profile, the last complete \
+           profile among them, if any"
+          (Arg.String
+             (fun s -> capture := Some (duration_of_string "--capture" s)));
+        entry Arduino "--pio" ~metavar:"FILE"
+          "Use the executable FILE as the PlatformIO of --build and --upload \
+           (default: pio on the PATH, or else in _arduino/venv)"
+          (Arg.String (fun path -> pio := Some path));
+        entry Help "--help" ~metavar:"[TOPIC]"
+          ("Print this help, or the help on TOPIC, one of "
+          ^ String.concat ", " topic_names)
+          (Arg.Unit ignore);
+      ]
+  in
+  (* Prints the error [message], with a reference to the help on the options
+     [options], and exits with code 2. *)
+  let fail options message =
+    Printf.eprintf "%s: %s.\n%s\n" program message
+      (CliHelp.pointer ~program (CliHelp.topics_of table options));
+    exit 2
+  in
+  (match help_request (List.tl (Array.to_list Sys.argv)) with
+  | None -> ()
+  | Some None ->
+      print_string (CliHelp.overview ~program table);
+      exit 0
+  | Some (Some name) -> (
+      match CliHelp.topic ~program table name with
+      | Some text ->
+          print_string text;
+          exit 0
+      | None ->
+          fail []
+            (Printf.sprintf "option '--help': '%s' is not one of %s" name
+               (String.concat ", " CliHelp.topic_names))));
+  let current = ref 0 in
+  (try
+     Arg.parse_argv ~current Sys.argv
+       (List.map (fun (e : CliHelp.entry) -> (e.key, e.spec, "")) table
+       (* [Arg] would otherwise accept a single-dash "-help"; this makes it fail
+          like any other unknown option. *)
+       @ [
            ( "-help",
              Arg.Unit (fun () -> raise (Arg.Bad "unknown option '-help'")),
              "" );
-         ]);
-  Arg.parse !options anonymous usage;
+         ])
+       (fun filename -> filenames := filename :: !filenames)
+       ""
+   with Arg.Bad message ->
+     (* The message of [Arg] is the line of the error followed by the usage,
+        which is empty; the offending argument is the one at [current]. *)
+     let option =
+       match String.split_on_char '=' Sys.argv.(!current) with
+       | key :: _ -> key
+       | [] -> ""
+     in
+     Printf.eprintf "%s\n%s\n"
+       (List.hd (String.split_on_char '\n' message))
+       (CliHelp.pointer ~program (CliHelp.topics_of table [ option ]));
+     exit 2);
   let requires option given needed present =
-    if given && not present then begin
-      Printf.eprintf "%s: option '%s' requires '%s'.\n" Sys.argv.(0) option
-        needed;
-      exit 2
-    end
+    if given && not present then
+      fail [ option; needed ]
+        (Printf.sprintf "option '%s' requires '%s'" option needed)
+  in
+  let excludes option given other present =
+    if given && present then
+      fail [ option; other ]
+        (Printf.sprintf "option '%s' cannot be used with '%s'" option other)
   in
   requires "--bind" (!bind <> None) "--emit-opentrons" (!emit_opentrons <> None);
   requires "--host-runs" !host_runs "--emit-arduino" (!emit_arduino <> None);
@@ -476,58 +391,33 @@ let parse_args_to_config () =
     (!device <> None);
   requires "--build" !build "--device" (!device <> None);
   requires "--upload" !upload "--device" (!device <> None);
-  if !port <> None && not (!upload || !capture <> None) then begin
-    Printf.eprintf "%s: option '--port' requires '--upload' or '--capture'.\n"
-      Sys.argv.(0);
-    exit 2
-  end;
+  if !port <> None && not (!upload || !capture <> None) then
+    fail
+      [ "--port"; "--upload"; "--capture" ]
+      "option '--port' requires '--upload' or '--capture'";
   requires "--board" (!board <> None) "--package" (!packages <> []);
   requires "--profile" !profile "--device" (!device <> None);
   requires "--capture" (!capture <> None) "--device" (!device <> None);
   requires "--capture" (!capture <> None) "--port" (!port <> None);
-  if !capture <> None && !build then begin
-    Printf.eprintf "%s: option '--capture' cannot be used with '--build'.\n"
-      Sys.argv.(0);
-    exit 2
-  end;
-  if !pio <> None && not (!build || !upload) then begin
-    Printf.eprintf "%s: option '--pio' requires '--build' or '--upload'.\n"
-      Sys.argv.(0);
-    exit 2
-  end;
+  excludes "--capture" (!capture <> None) "--build" !build;
+  if !pio <> None && not (!build || !upload) then
+    fail
+      [ "--pio"; "--build"; "--upload" ]
+      "option '--pio' requires '--build' or '--upload'";
   List.iter
     (fun (option, given) ->
-      if given && !host_simulate <> None then begin
-        Printf.eprintf
-          "%s: option '%s' cannot be used with '--host-simulate'.\n"
-          Sys.argv.(0) option;
-        exit 2
-      end)
+      excludes option given "--host-simulate" (!host_simulate <> None))
     [
       ("--build", !build); ("--upload", !upload); ("--capture", !capture <> None);
     ];
-  if !build && !upload then begin
-    Printf.eprintf "%s: option '--build' cannot be used with '--upload'.\n"
-      Sys.argv.(0);
-    exit 2
-  end;
+  excludes "--build" !build "--upload" !upload;
   List.iter
-    (fun (option, given) ->
-      if given && !device <> None then begin
-        Printf.eprintf "%s: option '%s' cannot be used with '--device'.\n"
-          Sys.argv.(0) option;
-        exit 2
-      end)
+    (fun (option, given) -> excludes option given "--device" (!device <> None))
     [ ("--host-runs", !host_runs); ("--package", !packages <> []) ];
   List.iter
     (fun (emit, emitting) ->
       List.iter
-        (fun (option, given) ->
-          if given && emitting then begin
-            Printf.eprintf "%s: option '%s' cannot be used with '%s'.\n"
-              Sys.argv.(0) option emit;
-            exit 2
-          end)
+        (fun (option, given) -> excludes option given emit emitting)
         [
           ("--timeline", !timeline);
           ("--timeline-full", !timeline_full);
@@ -546,11 +436,10 @@ let parse_args_to_config () =
       ("--simulator", !simulator <> None);
       ("--time-unit", !time_unit <> None);
     ];
-  if !monitor <> None && !bind = None && !device = None then begin
-    Printf.eprintf "%s: option '--monitor' requires '--bind' or '--device'.\n"
-      Sys.argv.(0);
-    exit 2
-  end;
+  if !monitor <> None && !bind = None && !device = None then
+    fail
+      [ "--monitor"; "--bind"; "--device" ]
+      "option '--monitor' requires '--bind' or '--device'";
   {
     filenames = List.rev !filenames;
     use_stdlib = !use_stdlib;
@@ -1270,6 +1159,7 @@ let grade_system config grade lattice =
   | Ok system -> system
   | Error message ->
       prerr_endline message;
+      prerr_endline (CliHelp.pointer ~program:Sys.argv.(0) [ "grade-systems" ]);
       exit 1
 
 let main () =
@@ -1299,6 +1189,7 @@ let main () =
       Printf.eprintf "Unknown grade algebra `%s`. Accepted: %s\n" config.grades
         (String.concat ", "
            (List.map (fun s -> "`" ^ s ^ "`") accepted_grade_names));
+      prerr_endline (CliHelp.pointer ~program:Sys.argv.(0) [ "grades" ]);
       exit 1
 
 let _ = main ()

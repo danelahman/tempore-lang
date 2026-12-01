@@ -39,7 +39,8 @@ val without_lattice : string -> string
 
 (** Where a grade is offered. *)
 type visibility =
-  | Everywhere  (** Listed by [--help] and the web interface's selector *)
+  | Everywhere
+      (** Listed by [--help grades] and the web interface's selector *)
   | Hidden
       (** Accepted by [--grades] but listed nowhere, e.g. the implementations
           kept for benchmarking *)
@@ -51,16 +52,15 @@ type implementation = {
            grade"]; shown by the web interface's tooltip. *)
   representation_short : string;
       (** A short form of {!representation}, e.g.
-          ["minimal automata over single letters"]; shown below the grade's
-          title by [--help]. *)
+          ["minimal automata over single letters"]; shown by [--help grades]. *)
   inclusion : string;
       (** How inclusion is decided, e.g.
           ["emptiness of the product with the complement, by breadth-first
            search"]; shown by the web interface's tooltip. *)
   inclusion_short : string;
       (** A short form of {!inclusion}, e.g.
-          ["product with the complement, breadth-first"]; shown below the
-          grade's title by [--help]. *)
+          ["product with the complement, breadth-first"]; shown by
+          [--help grades]. *)
 }
 (** How a regular grade is decided. *)
 
@@ -74,7 +74,8 @@ val implementation_text : implementation -> string
 type info = {
   title : string;
       (** A short descriptive name, e.g. ["Upper bounds"]; shown as the web
-          selector's option text and, alongside the CLI name, by [--help]. *)
+          selector's option text and, alongside the CLI name, by
+          [--help grades]. *)
   description : string;
       (** One line saying what the grades are, e.g.
           ["At most n time steps; the unit 0 is least."]; shown as the web
@@ -82,13 +83,14 @@ type info = {
   visibility : visibility;  (** Where the grade is offered. *)
   implementation : implementation option;
       (** How the grade is decided, for the regular grades, and [None] for the
-          others; shown by [--help] as its [representation_short] and
-          [inclusion_short], and by the web selector's option tooltip, after the
-          description, as {!implementation_text}. *)
+          others; shown by [--help grades] as its [representation_short] and
+          [inclusion_short], below the grade or, where it is the same for every
+          grade of its group, below the group, and by the web selector's option
+          tooltip, after the description, as {!implementation_text}. *)
 }
 (** Descriptive metadata about a grade, shown next to its CLI name (a key of
-    {!grade_modules}) by the web interface's selector and the CLI's [--help], in
-    place of the bare name. *)
+    {!grade_modules}) by the web interface's selector and the CLI's
+    [--help grades], in place of the bare name. *)
 
 type group = {
   label : string;  (** The web selector's optgroup label, e.g. ["Time"]. *)
@@ -104,9 +106,10 @@ type group = {
 
 val groups : group list
 (** {!grade_modules} described and grouped for the web selector and the CLI's
-    [--help], the groups in the order of their first grades: the concatenation
-    of every group's [grades] names the same grades as {!grade_modules}, in the
-    same order where the grades of each group are listed together. *)
+    [--help grades], the groups in the order of their first grades: the
+    concatenation of every group's [grades] names the same grades as
+    {!grade_modules}, in the same order where the grades of each group are
+    listed together. *)
 
 val info : string -> info option
 (** [info name] is the description of the grade [name] of {!grade_modules}, if

@@ -405,7 +405,8 @@ of the application, outside the typing.
 writes the PlatformIO project to `_arduino/projects/balance`, loading the
 declarations of the packages of the manifest before the file, and simulates
 it on the host for 8 seconds. A name without a directory component names a
-directory in `_arduino/projects`. The options are:
+directory in `_arduino/projects`. The options, listed by
+`./tempore --help arduino`, are:
 
 - `--emit-arduino <directory>` writes the compiled program, and with
   `--device <manifest.json>` the project of the manifest;

@@ -14,7 +14,7 @@ first size only, in about 3 minutes.
 
 The implementations other than `-symbolic`, `-rational-symbolic` and the timed
 regex grades are hidden: `--grades` accepts them for benchmarking, and
-`./tempore --help` lists only the others.
+`./tempore --help grades` lists only the others.
 
 | column   | `--grades` names                                                                    | representation                                             | inclusion                                                  |
 | -------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------- | ---------------------------------------------------------- |

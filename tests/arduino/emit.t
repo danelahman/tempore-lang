@@ -188,10 +188,14 @@ The options of the Arduino backend are checked.
 
   $ ../../tempore --host-runs controller.tpe
   ../../tempore: option '--host-runs' requires '--emit-arduino'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ ../../tempore --emit-arduino controller --timeline controller.tpe
   ../../tempore: option '--timeline' cannot be used with '--emit-arduino'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ ../../tempore --emit-arduino controller --emit-opentrons controller.py controller.tpe
   ../../tempore: option '--emit-arduino' cannot be used with '--emit-opentrons'.
+  See '../../tempore --help', '../../tempore --help opentrons' and
+  '../../tempore --help arduino'.
   [2]

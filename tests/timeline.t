@@ -457,12 +457,15 @@ grades are printed in full. Only the timelines are shown.
 
   $ ../tempore --grades time-interval --timeline --emit-opentrons elisa.py ../examples/opentrons/elisa.tpe
   ../tempore: option '--timeline' cannot be used with '--emit-opentrons'.
+  See '../tempore --help' and '../tempore --help opentrons'.
   [2]
 
   $ ../tempore --grades time-interval --time-unit minutes ../examples/opentrons/elisa.tpe
   ../tempore: option '--time-unit' requires '--bind'.
+  See '../tempore --help' and '../tempore --help opentrons'.
   [2]
 
   $ ../tempore --grades time-interval --timeline-full --emit-opentrons elisa.py ../examples/opentrons/elisa.tpe
   ../tempore: option '--timeline-full' cannot be used with '--emit-opentrons'.
+  See '../tempore --help' and '../tempore --help opentrons'.
   [2]

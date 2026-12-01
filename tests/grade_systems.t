@@ -8,10 +8,12 @@ the resource grade algebras of the effect grade algebra:
 
   $ ../tempore --grades time-interval-rational --resource-grades time-interval ../examples/introduction/sensor_reading.tpe
   The grade algebra `time-interval-rational` has no grade system with the resource grade algebra `time-interval`; its resource grade algebras are `time-interval-rational`, `time-lower-bound-rational` and `time-upper-bound-rational`
+  See '../tempore --help' and '../tempore --help grade-systems'.
   [1]
 
   $ ../tempore --grades lattice --resource-grades time-interval ../examples/lattice/security.tpe
   The grade algebra `lattice` has no grade system with the resource grade algebra `time-interval`; its only resource grade algebra is `lattice` itself
+  See '../tempore --help' and '../tempore --help grade-systems'.
   [1]
 
 The resource grade algebra of the effect grade algebra itself is the identity

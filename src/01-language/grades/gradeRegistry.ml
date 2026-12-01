@@ -17,8 +17,8 @@ type info = {
 type group = { label : string; short : string; grades : (string * info) list }
 
 (* One registered grade: its module, named by [Grade.S.name], grouped and
-   described for the web selector and the CLI's [--help], and, if it is built
-   on a grade lattice, built over any grade lattice. The single list
+   described for the web selector and the CLI's [--help grades], and, if it
+   is built on a grade lattice, built over any grade lattice. The single list
    [entries] is the source of truth that [grade_modules], [groups] and
    [accepting] are all read off. *)
 type entry = {

@@ -4,3 +4,10 @@
   support/header_options.exe
   (source_tree .)
   (source_tree ../examples)))
+
+; The source of the command line, whose quoted option names help.t checks
+; against the help.
+
+(cram
+ (applies_to help)
+ (deps ../src/07-user-interface/cli/cli.ml))

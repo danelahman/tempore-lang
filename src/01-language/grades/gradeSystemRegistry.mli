@@ -44,7 +44,8 @@ type entry = {
           where its grade algebras are built on one. *)
   morphism : string;
       (** The resource grade of an effect grade, in words, e.g. the lower end of
-          an effect grade; shown by [--help] after the effect algebras. *)
+          an effect grade; shown by [--help grade-systems] after the effect
+          algebras. *)
 }
 (** A registered grade system. *)
 

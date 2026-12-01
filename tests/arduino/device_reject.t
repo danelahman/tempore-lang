@@ -278,15 +278,20 @@ Options:
 
   $ ../../tempore --device m.json toy/toy.tpe
   ../../tempore: option '--device' requires '--emit-arduino'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ ../../tempore --emit-arduino x --device m.json --host-runs toy/toy.tpe
   ../../tempore: option '--host-runs' cannot be used with '--device'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ ../../tempore --emit-arduino x --host-simulate 1 toy/toy.tpe
   ../../tempore: option '--host-simulate' requires '--device'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ ../../tempore --emit-arduino x --monitor warn toy/toy.tpe
   ../../tempore: option '--monitor' requires '--bind' or '--device'.
+  See '../../tempore --help', '../../tempore --help opentrons' and
+  '../../tempore --help arduino'.
   [2]
   $ ../../tempore --emit-arduino x --device m.json --host-simulate 0 toy/toy.tpe 2>&1 | head -1
   ../../tempore: option '--host-simulate': '0' is not a positive number of seconds of at most 10^6.

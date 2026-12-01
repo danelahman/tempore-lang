@@ -227,7 +227,7 @@ the current directory, which git does not track; a name with a directory,
 such as `./protocol.py`, is used as given.
 
 Without `--bind`, only the compiled program is written. The options below
-require `--bind`:
+require `--bind`; `./tempore --help opentrons` lists them:
 
 - `--api-level <level>` sets the `apiLevel` (default 2.30);
 - `--robot flex` sets the robot (default `flex`, the only one);

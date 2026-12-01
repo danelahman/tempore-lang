@@ -45,6 +45,7 @@ package under other grades, and --package with --device are refused:
   [1]
   $ emit tilt --device packages/tilt.device.json --package m5-imu packages/tilt.tpe
   ../../tempore: option '--package' cannot be used with '--device'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
 
 The running-time bounds of the operations of a package on a board, given by
@@ -79,6 +80,7 @@ The option --board needs --package and names a board profile:
 
   $ ../../tempore --grades time-interval-rational --board m5stack-gray filter.tpe
   ../../tempore: option '--board' requires '--package'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ ../../tempore --grades time-interval-rational --package m5-imu --board m5stack-grey filter.tpe 2>&1 | head -1 | sed 's/^.*tempore: //'
   option '--board': 'm5stack-grey' is not one of esp32-devkit, esp32s3-devkit, m5stack-core2, m5stack-cores3, m5stack-cores3-radio, m5stack-fire, m5stack-gray, m5stack-gray-radio.

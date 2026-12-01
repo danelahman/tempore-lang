@@ -155,39 +155,51 @@ The options of PlatformIO need a project.
 
   $ $T toy toy/toy.tpe --build
   ../../tempore: option '--build' requires '--device'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ ../../tempore --grades time-interval-rational toy/toy.tpe --upload
   ../../tempore: option '--upload' requires '--device'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ $T toy --device toy/toy.device.json toy/toy.tpe --build --port /dev/ttyUSB0
   ../../tempore: option '--port' requires '--upload' or '--capture'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ $T toy --device toy/toy.device.json toy/toy.tpe --pio ./failing_pio
   ../../tempore: option '--pio' requires '--build' or '--upload'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ $T toy --device toy/toy.device.json toy/toy.tpe --build --upload
   ../../tempore: option '--build' cannot be used with '--upload'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ $T toy --device toy/toy.device.json toy/toy.tpe --build --host-simulate 1
   ../../tempore: option '--build' cannot be used with '--host-simulate'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ $T toy --device toy/toy.device.json toy/toy.tpe --upload --capture 1
   ../../tempore: option '--capture' requires '--port'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ $T toy --device toy/toy.device.json toy/toy.tpe --build --capture 1
   ../../tempore: option '--capture' requires '--port'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ $T toy --device toy/toy.device.json toy/toy.tpe --build --port p --capture 1
   ../../tempore: option '--capture' cannot be used with '--build'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ $T toy --device toy/toy.device.json toy/toy.tpe --host-simulate 1 --port p --capture 1
   ../../tempore: option '--capture' cannot be used with '--host-simulate'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ $T toy toy/toy.tpe --port p --capture 1
   ../../tempore: option '--capture' requires '--device'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ $T toy toy/toy.tpe --profile
   ../../tempore: option '--profile' requires '--device'.
+  See '../../tempore --help' and '../../tempore --help arduino'.
   [2]
   $ $T toy --device toy/toy.device.json toy/toy.tpe --upload --port p --capture 0 2>&1 | head -n 1
   ../../tempore: option '--capture': '0' is not a positive number of seconds of at most 10^6.

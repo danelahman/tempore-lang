@@ -138,12 +138,16 @@ Command-line options:
   directory names a file in `_opentrons/protocols`.
 - `--emit-arduino <directory>` typechecks the files, compiles them to C++, and
   writes them to `directory`, without running them. A name without a directory
-  component names a directory in `_arduino/projects`. See Arduiono backend's
+  component names a directory in `_arduino/projects`. See the Arduino backend's
   [README](src/05-backends/arduino/README.md#command-line) for further options.
 - `--package <name>`, repeatable, loads the declarations of a peripheral
   package of the Arduino backend before the files, so that a program run by
   the interpreter performs its operations by their default implementations.
-- `--help` lists the options and the available grade algebras.
+- `--help` lists the options of a run and, with a reference to their topics,
+  the grade and backend options. `--help TOPIC` (or `--help=TOPIC`) gives the
+  help on a topic: `grades` lists the grade algebras, `grade-systems` the
+  grade systems, `opentrons` and `arduino` the options of the backends, and
+  `all` everything.
 
 The [`examples/`](examples/) directory holds example programs grouped by topic
 and backend, each opening with the command that runs it on the command line.
@@ -290,7 +294,7 @@ The grade algebra is chosen at run time with the `--grades` option or the
 
     ./tempore --grades time-interval examples/time/intervals.tpe
 
-`./tempore --help` lists the available grade algebras by family. 
+`./tempore --help grades` lists the available grade algebras by family.
 
 Grade algebras also optionally declare properties that the solver can use to
 decide more grade orderings, such as that the unit is the least element, the
@@ -360,7 +364,7 @@ The literals of boxes `box ρ e` and of box types `[ρ]a` are read by the
 resource grade algebra, and those of effects `! ε`, operation signatures
 included, by the effect grade algebra. A pair without a system is refused.
 
-`./tempore --help` lists the supported pairs under `--resource-grades`, and
+`./tempore --help grade-systems` lists the supported pairs, and
 [Supported grade systems](#supported-grade-systems) lists them with their
 morphisms. See the examples
 [`approvals.tpe`](examples/grade_systems/approvals.tpe),
@@ -788,7 +792,7 @@ Each example `NAME` has the targets `opentrons-NAME-emit` and
 
 ## Grade algebra reference
 
-The grade families below follow the groups of `./tempore --help`. Each entry
+The grade families below follow the groups of `./tempore --help grades`. Each entry
 gives the name of a grade algebra and its meaning. 
 
 The interfaces in [`src/01-language/grades/`](src/01-language/grades/) document

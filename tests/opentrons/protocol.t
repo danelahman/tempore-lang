@@ -682,9 +682,11 @@ The options of protocols require --bind, and --bind requires --emit-opentrons.
 
   $ ../../tempore --bind protocol_bindings.py protocol_ok.tpe
   ../../tempore: option '--bind' requires '--emit-opentrons'.
+  See '../../tempore --help' and '../../tempore --help opentrons'.
   [2]
   $ ../../tempore --emit-opentrons plain.py --robot flex protocol_ok.tpe
   ../../tempore: option '--robot' requires '--bind'.
+  See '../../tempore --help' and '../../tempore --help opentrons'.
   [2]
   $ ../../tempore --emit-opentrons plain.py --bind protocol_bindings.py --time-unit 0 protocol_ok.tpe 2>&1 | head -1
   ../../tempore: option '--time-unit': '0' is neither seconds, minutes, hours nor a positive number of seconds.
@@ -810,7 +812,9 @@ opentrons_simulate on the PATH takes precedence over it.
 
   $ ../../tempore --emit-opentrons sim.py --simulate protocol_ok.tpe
   ../../tempore: option '--simulate' requires '--bind'.
+  See '../../tempore --help' and '../../tempore --help opentrons'.
   [2]
   $ ../../tempore --emit-opentrons sim.py --simulator ./failing_simulate protocol_ok.tpe
   ../../tempore: option '--simulator' requires '--bind'.
+  See '../../tempore --help' and '../../tempore --help opentrons'.
   [2]
