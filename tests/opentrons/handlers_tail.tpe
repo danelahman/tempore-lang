@@ -1,0 +1,62 @@
+(* Tail-resumptive handlers under the 'time-lower-bound' grade algebra: a case
+   that performs an operation the handler outside it handles, an operation
+   forwarded past a handler without a case for it, return cases, a closure
+   created under one handler and called under another, handlers returned by a
+   function and bound twice to one name, and a case whose operation no
+   handler outside it handles. *)
+
+operation Get : unit ~> nat ! 0
+operation Log : nat ~> unit ! 0
+
+let constant n =
+  handler
+  | x -> x
+  | Get () k -> continue k with n
+
+(* Its case runs outside it, so that its own Get goes to the handler outside. *)
+let scaled =
+  handler
+  | x -> x
+  | Get () k ->
+      let n = perform Get () in
+      continue k with 10 * n
+
+let quiet =
+  handler
+  | x -> x
+  | Log _ k -> continue k with ()
+
+let offset =
+  handler
+  | x -> x + 100
+  | Get () k -> continue k with 1
+
+let get_twice () =
+  let a = perform Get () in
+  let b = perform Get () in
+  a + b
+
+run handle (handle perform Get () with scaled) with constant 4
+
+run handle (handle (perform Log 1; perform Get ()) with quiet) with constant 7
+
+run handle get_twice () with offset
+
+run handle (handle return 1 with offset) with offset
+
+run
+  let f = handle (fun () -> perform Get ()) with constant 1 in
+  handle (let a = f () in let b = get_twice () in a + b) with constant 2
+
+run ((handle get_twice () with constant 3), (handle get_twice () with constant 5))
+
+run
+  let h = constant 1 in
+  let h = scaled in
+  handle (handle perform Get () with h) with constant 6
+
+run
+  handle perform Get ()
+  with handler
+  | x -> x
+  | Get () k -> perform Log 3; continue k with 0

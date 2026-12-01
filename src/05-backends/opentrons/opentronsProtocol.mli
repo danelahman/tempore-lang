@@ -18,9 +18,10 @@
     and builds a value of a constructor [Label] of the program by the class
     [tempore_con_Label] of the compiled program ({!OpentronsNames.constructor}).
     It must not define names that begin with [tempore_] or [_tempore_], nor the
-    names [metadata], [requirements] and [run], nor the names of the top-level
-    definitions of the compiled program, and every name it uses that begins with
-    [tempore_con_] or [tempore_op_] must be declared by the compiled program.
+    names [metadata], [requirements] and [run], and every name it uses that
+    begins with [tempore_con_] or [tempore_op_] must be declared by the compiled
+    program. The compiled program names its top-level definitions so that they
+    avoid the names the binding file defines and uses.
 
     The names a file defines are found by a line-based check, not by parsing
     Python: a line that starts at column 0 with [def NAME], [async def NAME] or
@@ -68,7 +69,9 @@ val protocol :
     typechecker, of a program whose declared operations are [operations], as for
     {!OpentronsEmit.compile}, those of them that are compound being [compound],
     with the binding file [binding], named [binding_name] in messages, and the
-    warnings about it; or the errors that refuse it.
+    warnings about it; or the errors that refuse it. A handler of the compiled
+    code that is not tail-resumptive raises the compilation error of
+    {!OpentronsEmit.compile}.
 
     The function [run(protocol)] calls [setup(protocol)], configures the runtime
     with the binding functions of the declared operations that the binding file

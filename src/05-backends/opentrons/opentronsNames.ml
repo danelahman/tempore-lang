@@ -1,7 +1,6 @@
 module Ast = Language.Ast
 module LabelMap = Map.Make (Ast.Label)
-
-type t = string Ast.VariableMap.t
+module StringSet = Set.Make (String)
 
 let is_identifier_start = function
   | 'a' .. 'z' | 'A' .. 'Z' | '_' -> true
@@ -11,8 +10,152 @@ let is_identifier_char = function
   | '0' .. '9' -> true
   | c -> is_identifier_start c
 
-(* The escape of the Unicode scalar value [u]: a prime as [_p], any other
-   character that is not kept as [_u] followed by its code point in hex. *)
+let keywords =
+  [
+    "False";
+    "None";
+    "True";
+    "and";
+    "as";
+    "assert";
+    "async";
+    "await";
+    "break";
+    "class";
+    "continue";
+    "def";
+    "del";
+    "elif";
+    "else";
+    "except";
+    "finally";
+    "for";
+    "from";
+    "global";
+    "if";
+    "import";
+    "in";
+    "is";
+    "lambda";
+    "nonlocal";
+    "not";
+    "or";
+    "pass";
+    "raise";
+    "return";
+    "try";
+    "while";
+    "with";
+    "yield";
+  ]
+
+(* The names of the builtins of Python 3.10 to 3.13 that begin with a
+   lowercase letter or with two underscores, and the names Python binds in
+   every module. *)
+let builtins =
+  [
+    "__build_class__";
+    "__builtins__";
+    "__debug__";
+    "__doc__";
+    "__file__";
+    "__import__";
+    "__loader__";
+    "__name__";
+    "__package__";
+    "__spec__";
+    "__annotations__";
+    "__cached__";
+    "__dict__";
+    "abs";
+    "aiter";
+    "all";
+    "anext";
+    "any";
+    "ascii";
+    "bin";
+    "bool";
+    "breakpoint";
+    "bytearray";
+    "bytes";
+    "callable";
+    "chr";
+    "classmethod";
+    "compile";
+    "complex";
+    "copyright";
+    "credits";
+    "delattr";
+    "dict";
+    "dir";
+    "divmod";
+    "enumerate";
+    "eval";
+    "exec";
+    "exit";
+    "filter";
+    "float";
+    "format";
+    "frozenset";
+    "getattr";
+    "globals";
+    "hasattr";
+    "hash";
+    "help";
+    "hex";
+    "id";
+    "input";
+    "int";
+    "isinstance";
+    "issubclass";
+    "iter";
+    "len";
+    "license";
+    "list";
+    "locals";
+    "map";
+    "max";
+    "memoryview";
+    "min";
+    "next";
+    "object";
+    "oct";
+    "open";
+    "ord";
+    "pow";
+    "print";
+    "property";
+    "quit";
+    "range";
+    "repr";
+    "reversed";
+    "round";
+    "set";
+    "setattr";
+    "slice";
+    "sorted";
+    "staticmethod";
+    "str";
+    "sum";
+    "super";
+    "tuple";
+    "type";
+    "vars";
+    "zip";
+  ]
+
+let reserved_words = StringSet.of_list (keywords @ builtins)
+
+let is_reserved name =
+  StringSet.mem name reserved_words
+  || String.starts_with ~prefix:"tempore_" name
+  || String.starts_with ~prefix:"_tempore_" name
+
+let protocol_names = [ "metadata"; "requirements"; "run"; "setup" ]
+
+(* The escape of the Unicode scalar value [u] in a name: an ASCII letter,
+   digit or underscore is kept, a prime is [_p], and any other character is
+   [_u] followed by its code point in hexadecimal. *)
 let escape u =
   let code = Uchar.to_int u in
   if code < 128 && is_identifier_char (Char.chr code) then
@@ -20,7 +163,6 @@ let escape u =
   else if code = Char.code '\'' then "_p"
   else Printf.sprintf "_u%x" code
 
-(* [name] with its characters escaped. *)
 let escaped_name name =
   let rec escaped i acc =
     if i >= String.length name then String.concat "" (List.rev acc)
@@ -32,13 +174,46 @@ let escaped_name name =
   in
   escaped 0 []
 
-let base name =
-  match escaped_name name with
-  | "" -> "v"
-  | s when not (is_identifier_start s.[0]) -> "v" ^ s
-  | s -> s
+(* The word of a character of an operator. *)
+let operator_word = function
+  | '+' -> Some "plus"
+  | '-' -> Some "minus"
+  | '*' -> Some "star"
+  | '/' -> Some "slash"
+  | '=' -> Some "equal"
+  | '<' -> Some "less"
+  | '>' -> Some "greater"
+  | '@' -> Some "at"
+  | '|' -> Some "bar"
+  | '&' -> Some "amp"
+  | '~' -> Some "tilde"
+  | '!' -> Some "bang"
+  | '.' -> Some "dot"
+  | '^' -> Some "caret"
+  | '%' -> Some "percent"
+  | '$' -> Some "dollar"
+  | ':' -> Some "colon"
+  | '?' -> Some "question"
+  | _ -> None
 
-let identifier name index = Printf.sprintf "%s_%d" (base name) index
+let is_operator name =
+  name <> "" && String.for_all (fun c -> operator_word c <> None) name
+
+let identifier name =
+  if is_operator name then
+    "op_"
+    ^ String.concat "_"
+        (List.filter_map operator_word (List.of_seq (String.to_seq name)))
+  else
+    match escaped_name name with
+    | "" -> "v"
+    | s when not (is_identifier_start s.[0]) -> "v" ^ s
+    | s -> s
+
+let variable x =
+  if Ast.Variable.is_synthetic x then
+    match Ast.Variable.string_of x with "arg" | "rf" -> "arg" | _ -> "tmp"
+  else identifier (Ast.Variable.string_of x)
 
 (* Whether [name] consists of ASCII letters and digits with single underscores
    between them. *)
@@ -55,8 +230,6 @@ let hexadecimal name =
        (fun c -> Printf.sprintf "%02x" (Char.code c))
        (List.of_seq (String.to_seq name)))
 
-(* [name] if it is plain, and otherwise its escape with runs of underscores
-   reduced to one, followed by its bytes in hexadecimal between underscores. *)
 let symbol name =
   if is_plain name then name
   else
@@ -72,15 +245,7 @@ let constructor l =
   else if Ast.Label.equal l Ast.cons_label then "tempore_con_cons"
   else "tempore_con_" ^ symbol (Ast.Label.string_of l)
 
-(* The variables bound by [p], prepended to [acc] in reverse order. *)
-let rec pattern_binders acc (p : _ Ast.pattern) =
-  match p.it with
-  | Ast.PVar x -> x :: acc
-  | Ast.PAs (p, x) -> pattern_binders (x :: acc) p
-  | Ast.PAnnotated (p, _) | Ast.PVariant (_, Some p) | Ast.PSucc (p, _) ->
-      pattern_binders acc p
-  | Ast.PTuple ps -> List.fold_left pattern_binders acc ps
-  | Ast.PVariant (_, None) | Ast.PConst _ | Ast.PNonbinding -> acc
+(* Labels. *)
 
 (* The labels of [p], prepended to [acc]. *)
 let rec pattern_labels acc (p : _ Ast.pattern) =
@@ -92,20 +257,16 @@ let rec pattern_labels acc (p : _ Ast.pattern) =
   | Ast.PTuple ps -> List.fold_left pattern_labels acc ps
   | Ast.PVar _ | Ast.PConst _ | Ast.PNonbinding -> acc
 
-(* The binders and labels of a term, each prepended to its list in [acc] in
-   reverse order of occurrence. *)
-let rec expression ((binders, labels) as acc) (e : _ Ast.expression) =
+(* The labels of a term, prepended to [acc]. *)
+let rec expression acc (e : _ Ast.expression) =
   match e.it with
   | Ast.Var _ | Ast.Const _ -> acc
   | Ast.Annotated (e, _) -> expression acc e
   | Ast.Tuple es -> List.fold_left expression acc es
   | Ast.Variant (l, e) ->
-      Option.fold
-        ~none:(binders, l :: labels)
-        ~some:(expression (binders, l :: labels))
-        e
-  | Ast.Lambda abs | Ast.PureLambda abs -> abstraction acc abs
-  | Ast.RecLambda (f, _, abs) -> abstraction (f :: binders, labels) abs
+      Option.fold ~none:(l :: acc) ~some:(expression (l :: acc)) e
+  | Ast.Lambda abs | Ast.PureLambda abs | Ast.RecLambda (_, _, abs) ->
+      abstraction acc abs
   | Ast.Handler (ret, ops) ->
       Ast.OpNameMap.fold
         (fun _ abs acc -> abstraction acc abs)
@@ -122,47 +283,25 @@ and computation acc (c : _ Ast.computation) =
       abstraction (expression acc e) abs
   | Ast.Handle (c, e) -> expression (computation acc c) e
 
-and abstraction (binders, labels) (p, c) =
-  computation (pattern_binders binders p, pattern_labels labels p) c
+and abstraction acc (p, c) = computation (pattern_labels acc p) c
 
 let ty_def_labels labels (_, _, ty_def) =
   match ty_def with
   | Ast.TySum cases -> List.fold_left (fun acc (l, _) -> l :: acc) labels cases
   | Ast.TyInline _ -> labels
 
-let command ((binders, labels) as acc) (cmd : _ Ast.command) =
+let command labels (cmd : _ Ast.command) =
   match cmd.it with
-  | Ast.TyDef (_, defs) -> (binders, List.fold_left ty_def_labels labels defs)
-  | Ast.OpSig _ -> acc
-  | Ast.OpDefault (_, abs) -> abstraction acc abs
-  | Ast.TopLet (x, e) -> expression (x :: binders, labels) e
-  | Ast.TopDo c -> computation acc c
-
-let collect commands =
-  let binders, labels = List.fold_left command ([], []) commands in
-  (List.rev binders, labels)
-
-let of_commands commands =
-  let binders, _ = collect commands in
-  let names, _ =
-    List.fold_left
-      (fun (names, index) x ->
-        if Ast.VariableMap.mem x names then (names, index)
-        else
-          ( Ast.VariableMap.add x
-              (identifier (Ast.Variable.string_of x) index)
-              names,
-            index + 1 ))
-      (Ast.VariableMap.empty, 0) binders
-  in
-  names
-
-let variable names x = Ast.VariableMap.find_opt x names
+  | Ast.TyDef (_, defs) -> List.fold_left ty_def_labels labels defs
+  | Ast.OpSig _ -> labels
+  | Ast.OpDefault (_, abs) -> abstraction labels abs
+  | Ast.TopLet (_, e) -> expression labels e
+  | Ast.TopDo c -> computation labels c
 
 type labels = { ranks : int LabelMap.t; sorted : Ast.label list }
 
 let labels_of_commands commands =
-  let _, labels = collect commands in
+  let labels = List.fold_left command [] commands in
   let sorted =
     List.sort_uniq Ast.Label.compare (Ast.nil_label :: Ast.cons_label :: labels)
   in

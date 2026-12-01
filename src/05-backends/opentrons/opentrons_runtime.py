@@ -1,8 +1,9 @@
 # Runtime of the Python programs compiled from Tempore.
 #
-# Every global name of the runtime and of the definitions the compiler
-# introduces begins with `tempore_` or `_tempore_`, so that a binding file
-# included in the same module keeps the other names.
+# Every global name of the runtime begins with `tempore_` or `_tempore_`, so
+# that a binding file included in the same module keeps the other names; the
+# compiled program names its definitions so that they avoid the names of the
+# runtime, of Python and of the binding file.
 #
 # Values are represented as follows:
 #   nat -> int, int -> tempore_Int, a subclass of int, float -> float,
@@ -10,25 +11,20 @@
 #   tuples -> tuple (the unit value is ()),
 #   constructors -> tempore_con_Label(arg), an instance of the subclass of
 #     tempore_Con that the compiled program declares for the label, arg
-#     omitted for a constant constructor,
-#   functions -> Python functions from a value to a computation,
-#   handlers -> tempore_Handler(ret, clauses), the clauses by operation,
-#   continuations -> tempore_Continuation(segments), called as functions.
+#     omitted for a constant constructor; lists are built by tempore_list and
+#     tempore_cons,
+#   functions -> Python functions,
+#   handlers -> tempore_Handler(cases, ret), the cases by operation.
 #
-# Computations are effect trees, run by the abstract machine
-# `tempore_execute`: tempore_Ret(v), tempore_Bind(c, k), tempore_App(f, v),
-# tempore_Perform(op, v, k), tempore_Handle(c, h), tempore_Delay(duration, c),
-# and tempore_Resume(k, v) and tempore_Reinstate(frames, segments, v), which
-# the machine builds. The machine is iterative: the evaluation context is kept
-# on persistent stacks of cons cells, so that neither long sequences nor deep
-# recursion consume Python stack, and a captured continuation may be dropped
-# or resumed any number of times.
-#
-# Operations are tempore_Operation values, declared by the compiled program
-# as tempore_op_Op. Durations are exact rationals, in units of the program,
-# converted to seconds by the runtime's time unit. The runtime `tempore_rt`
-# holds the configuration of a run: the binding functions of operations, the
-# clock, the time unit and the policy of the monitors of running-time bounds.
+# The compiled program is direct-style Python: a computation is a sequence of
+# statements that returns its value. Operations are tempore_Operation values,
+# declared by the compiled program as tempore_op_Op; calling one performs the
+# operation. The runtime `tempore_rt` holds the configuration of a run: the
+# binding functions of operations, the clock, the time unit and the policy of
+# the monitors of running-time bounds, and the state of the run: the stack of
+# installed handlers and the default implementations of its operations.
+# Durations are exact rationals, in units of the program, converted to
+# seconds by the runtime's time unit.
 
 import enum as tempore_enum
 import math as tempore_math
@@ -36,7 +32,6 @@ import sys as tempore_sys
 import time as tempore_time
 from collections.abc import Callable as tempore_Callable
 from fractions import Fraction as tempore_Fraction
-from functools import partial as tempore_partial
 
 
 class tempore_RuntimeError(Exception):
@@ -80,98 +75,24 @@ class tempore_BoundViolation(Exception):
         self.bounds = bounds
 
 
-# Computations.
-
-
-class tempore_Ret:
-    __slots__ = ("value",)
-
-    def __init__(self, value):
-        self.value = value
-
-
-class tempore_Bind:
-    __slots__ = ("comp", "cont")
-
-    def __init__(self, comp, cont):
-        self.comp = comp
-        self.cont = cont
-
-
-class tempore_App:
-    __slots__ = ("fun", "arg")
-
-    def __init__(self, fun, arg):
-        self.fun = fun
-        self.arg = arg
-
-
-class tempore_Perform:
-    __slots__ = ("op", "arg", "cont")
-
-    def __init__(self, op, arg, cont):
-        self.op = op
-        self.arg = arg
-        self.cont = cont
-
-
-class tempore_Handle:
-    __slots__ = ("comp", "handler")
-
-    def __init__(self, comp, handler):
-        self.comp = comp
-        self.handler = handler
-
-
-class tempore_Delay:
-    __slots__ = ("duration", "comp")
-
-    def __init__(self, duration, comp):
-        self.duration = duration
-        self.comp = comp
-
-
-class tempore_Resume:
-    __slots__ = ("cont", "value")
-
-    def __init__(self, cont, value):
-        self.cont = cont
-        self.value = value
-
-
-class tempore_Reinstate:
-    __slots__ = ("frames", "segments", "value")
-
-    def __init__(self, frames, segments, value):
-        self.frames = frames
-        self.segments = segments
-        self.value = value
-
-
 # Values.
 
 
+def _tempore_identity(value):
+    return value
+
+
 class tempore_Handler:
-    __slots__ = ("ret", "clauses")
+    """A handler: its operation cases `cases`, a mapping from operations to
+    functions from the argument of the operation to the value its
+    continuation is resumed with, and its return case `ret`, a function, the
+    identity unless given."""
 
-    def __init__(self, ret, clauses):
+    __slots__ = ("cases", "ret")
+
+    def __init__(self, cases, ret=_tempore_identity):
+        self.cases = cases
         self.ret = ret
-        self.clauses = clauses
-
-
-class tempore_Continuation:
-    """The continuation of an operation call up to and including the handler
-    that handles it: the segments of the context, each a handler and the
-    frames inside it up to the next handler inside, the outermost first, as
-    nested pairs (segment, rest) ending in None."""
-
-    __slots__ = ("segments",)
-
-    def __init__(self, segments):
-        self.segments = segments
-
-    def __call__(self, value):
-        return tempore_Resume(self, value)
 
 
 class tempore_Con:
@@ -191,6 +112,19 @@ def tempore_constructor(label, tag):
     constructors are the labels "[]" and "::"."""
     attributes = {"__slots__": (), "label": label, "tag": tag}
     return type(label, (tempore_Con,), attributes)
+
+
+def tempore_cons(head, tail):
+    """The list of the element `head` followed by the list `tail`."""
+    return tempore_con_cons((head, tail))
+
+
+def tempore_list(*elements):
+    """The list of the elements `elements`, in order."""
+    result = tempore_con_nil()
+    for element in reversed(elements):
+        result = tempore_con_cons((element, result))
+    return result
 
 
 # Operations, each with the bounds of its running time, those it declares or
@@ -225,7 +159,7 @@ class tempore_Bounds:
 
     def __str__(self):
         if self.hi is None:
-            return "%s%s, \u221e)" % (
+            return "%s%s, ∞)" % (
                 "[" if self.lo_closed else "(",
                 tempore_format_quantity(self.lo),
             )
@@ -240,7 +174,8 @@ class tempore_Bounds:
 class tempore_Operation:
     """An operation of the program: its name and the bounds of its running
     time, a tempore_Bounds, or None if they do not constrain it. It prints as
-    its name."""
+    its name, and calling it on an argument, the unit value unless given,
+    performs it by the runtime `tempore_rt`."""
 
     __slots__ = ("name", "bounds")
 
@@ -250,6 +185,9 @@ class tempore_Operation:
 
     def __str__(self):
         return self.name
+
+    def __call__(self, arg=()):
+        return tempore_rt.perform(self, arg)
 
 
 def tempore_format_quantity(x):
@@ -329,7 +267,8 @@ class tempore_RealClock:
         pass
 
 
-# The runtime: the configuration of runs and the monitors of binding calls.
+# The runtime: the configuration of runs, the monitors of binding calls, and
+# the performance of operations.
 
 
 class tempore_Event:
@@ -411,7 +350,13 @@ class tempore_Runtime:
     report: the function that reports a warning, given its message.
 
     The timeline lists the monitored calls in order, and violations those
-    outside their bounds that did not abort."""
+    outside their bounds that did not abort.
+
+    The state of a run: `handlers`, the installed handlers from the
+    innermost, as nested pairs (handler, outside) ending in None; `defaults`,
+    the default implementations of the operations, by operation, or None if
+    default implementations are not run; and `running`, the number of default
+    implementations that have not returned."""
 
     def __init__(self):
         self.configure()
@@ -441,6 +386,14 @@ class tempore_Runtime:
         self.report = report
         self.timeline = []
         self.violations = []
+        self.start(None)
+
+    def start(self, defaults):
+        """Starts a run whose operations have the default implementations
+        `defaults`, by operation, or none if None."""
+        self.handlers = None
+        self.defaults = defaults
+        self.running = 0
 
     def seconds(self, duration):
         """The length in seconds of the duration `duration` of the program."""
@@ -488,114 +441,68 @@ class tempore_Runtime:
             )
         return value
 
+    def perform(self, op, arg):
+        """The result of the operation `op` on `arg`. Handlers are deep: the
+        innermost installed handler that has a case for `op` handles it, its
+        case running with the handlers outside it installed, and its result is
+        the result of the operation. An operation that no installed handler
+        has a case for calls its binding function, or else runs its default
+        implementation with no handler installed, or else raises
+        tempore_UnhandledOperation."""
+        stack = self.handlers
+        while stack is not None:
+            handler, outside = stack
+            case = handler.cases.get(op)
+            if case is not None:
+                inside = self.handlers
+                self.handlers = outside
+                try:
+                    return case(arg)
+                finally:
+                    self.handlers = inside
+            stack = outside
+        function = self.binding.get(op)
+        if function is not None:
+            return self.call(op, function, arg)
+        default = None if self.defaults is None else self.defaults.get(op)
+        if default is None:
+            raise tempore_UnhandledOperation(op, arg, self.defaults is not None)
+        inside = self.handlers
+        self.handlers = None
+        self.running += 1
+        try:
+            return default(arg)
+        finally:
+            self.running -= 1
+            self.handlers = inside
+
 
 tempore_rt = tempore_Runtime()
 
 
-# The abstract machine.
+class tempore_handling:
+    """Installs the handler `handler` innermost for the duration of a with
+    block."""
+
+    __slots__ = ("handler", "outside")
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def __enter__(self):
+        self.outside = tempore_rt.handlers
+        tempore_rt.handlers = (self.handler, self.outside)
+
+    def __exit__(self, kind, value, traceback):
+        tempore_rt.handlers = self.outside
+        return False
 
 
-def tempore_execute(
-    comp: object,
-    defaults: dict[tempore_Operation, tempore_Callable] | None = None,
-) -> object:
-    """The value the computation `comp` returns, its unhandled operations
-    performed by their binding functions in `tempore_rt` or else their default
-    implementations in `defaults`, a mapping from operations to functions
-    from the argument to a computation, or None if default implementations
-    are not run.
-
-    The state is the current computation and its evaluation context, split at
-    the handlers into segments: `frames`, the frames inside the innermost
-    handler, each a continuation, as nested pairs (frame, rest) ending in
-    None, and `segments`, the handlers from the innermost, each with the
-    frames outside it up to the next handler, as nested pairs
-    ((handler, frames), rest) ending in None.
-
-    Handlers are deep: an operation call is handled by the innermost handler
-    that has a case for it, given the argument and the continuation up to and
-    including that handler, whose frames outside it continue the case. An
-    operation call no handler handles is unhandled: it calls the operation's
-    binding function and continues with its result, or else runs the default
-    implementation outside every handler and then continues, or else raises
-    tempore_UnhandledOperation. A delay delays by `tempore_rt.delay`;
-    `running` counts the default implementations that have not returned."""
-    run_defaults = defaults is not None
-    if defaults is None:
-        defaults = {}
-    frames = None
-    segments = None
-    running = 0
-    while True:
-        cls = comp.__class__
-        if cls is tempore_App:
-            comp = comp.fun(comp.arg)
-        elif cls is tempore_Bind:
-            frames = (comp.cont, frames)
-            comp = comp.comp
-        elif cls is tempore_Ret:
-            if frames is not None:
-                frame, frames = frames
-                comp = frame(comp.value)
-            elif segments is not None:
-                (handler, frames), segments = segments
-                comp = handler.ret(comp.value)
-            else:
-                return comp.value
-        elif cls is tempore_Perform:
-            op = comp.op
-            inside = (comp.cont, frames)
-            captured = None
-            rest = segments
-            clause = None
-            while rest is not None:
-                (handler, outside), rest = rest
-                captured = ((handler, inside), captured)
-                clause = handler.clauses.get(op)
-                if clause is not None:
-                    break
-                inside = outside
-            if clause is not None:
-                frames = outside
-                segments = rest
-                comp = clause((comp.arg, tempore_Continuation(captured)))
-            elif op in tempore_rt.binding:
-                value = tempore_rt.call(op, tempore_rt.binding[op], comp.arg)
-                frames = (comp.cont, frames)
-                comp = tempore_Ret(value)
-            elif op in defaults:
-                reinstate = tempore_partial(
-                    tempore_Reinstate, (comp.cont, frames), segments
-                )
-                frames = (reinstate, None)
-                segments = None
-                running += 1
-                comp = defaults[op](comp.arg)
-            else:
-                raise tempore_UnhandledOperation(op, comp.arg, run_defaults)
-        elif cls is tempore_Resume:
-            outside = frames
-            captured = comp.cont.segments
-            while captured is not None:
-                (handler, inside), captured = captured
-                segments = ((handler, outside), segments)
-                outside = inside
-            frames = outside
-            comp = tempore_Ret(comp.value)
-        elif cls is tempore_Reinstate:
-            frames = comp.frames
-            segments = comp.segments
-            running -= 1
-            comp = tempore_Ret(comp.value)
-        elif cls is tempore_Handle:
-            segments = ((comp.handler, frames), segments)
-            frames = None
-            comp = comp.comp
-        elif cls is tempore_Delay:
-            tempore_rt.delay(comp.duration, running > 0)
-            comp = comp.comp
-        else:
-            raise TypeError("not a computation: " + repr(comp))
+def tempore_delay(duration):
+    """Delays for `duration` units of the program, an integer or a Fraction,
+    by the runtime `tempore_rt`."""
+    tempore_rt.delay(duration, tempore_rt.running > 0)
+    return ()
 
 
 def tempore_match_failure():
@@ -657,75 +564,55 @@ def tempore_compare(a, b):
     return 0
 
 
-def _tempore_comparison(test):
-    return lambda v: tempore_Ret(test(tempore_compare(v[0], v[1])))
+def tempore_eq(a, b):
+    return tempore_compare(a, b) == 0
 
 
-tempore_prim_compare_eq = _tempore_comparison(lambda c: c == 0)
-tempore_prim_compare_lt = _tempore_comparison(lambda c: c < 0)
-tempore_prim_compare_gt = _tempore_comparison(lambda c: c > 0)
-tempore_prim_compare_le = _tempore_comparison(lambda c: c <= 0)
-tempore_prim_compare_ge = _tempore_comparison(lambda c: c >= 0)
-tempore_prim_compare_ne = _tempore_comparison(lambda c: c != 0)
+def tempore_ne(a, b):
+    return tempore_compare(a, b) != 0
 
 
-def tempore_float_eq(x, y):
-    return _tempore_float_compare(x, y) == 0
+def tempore_lt(a, b):
+    return tempore_compare(a, b) < 0
+
+
+def tempore_gt(a, b):
+    return tempore_compare(a, b) > 0
+
+
+def tempore_le(a, b):
+    return tempore_compare(a, b) <= 0
+
+
+def tempore_ge(a, b):
+    return tempore_compare(a, b) >= 0
 
 
 # Arithmetic on natural numbers, subtraction truncated at zero.
 
 
-def tempore_prim_nat_add(v):
-    return tempore_Ret(v[0] + v[1])
-
-
-def tempore_prim_nat_mul(v):
-    return tempore_Ret(v[0] * v[1])
-
-
-def tempore_prim_nat_sub(v):
-    return tempore_Ret(max(0, v[0] - v[1]))
-
-
-def tempore_prim_nat_div(v):
-    if v[1] == 0:
+def tempore_nat_div(a, b):
+    if b == 0:
         raise tempore_RuntimeError("Division by zero")
-    return tempore_Ret(v[0] // v[1])
+    return a // b
 
 
-def tempore_prim_nat_mod(v):
-    if v[1] == 0:
+def tempore_nat_mod(a, b):
+    if b == 0:
         raise tempore_RuntimeError("Modulo by zero")
-    return tempore_Ret(v[0] % v[1])
+    return a % b
 
 
 # Arithmetic on floats, with the IEEE 754 results of C where Python raises.
 
 
-def tempore_prim_float_add(v):
-    return tempore_Ret(v[0] + v[1])
-
-
-def tempore_prim_float_mul(v):
-    return tempore_Ret(v[0] * v[1])
-
-
-def tempore_prim_float_sub(v):
-    return tempore_Ret(v[0] - v[1])
-
-
-def _tempore_float_div(x, y):
+def tempore_float_div(x, y):
     if y != 0.0:
         return x / y
     if x != x or x == 0.0:
         return tempore_math.nan
     sign = tempore_math.copysign(1.0, y)
     return tempore_math.copysign(tempore_math.inf, x) * sign
-
-
-def tempore_prim_float_div(v):
-    return tempore_Ret(_tempore_float_div(v[0], v[1]))
 
 
 def _tempore_is_odd_integer(y):
@@ -736,7 +623,7 @@ def _tempore_is_odd_integer(y):
     )
 
 
-def _tempore_float_pow(x, y):
+def tempore_float_pow(x, y):
     try:
         return tempore_math.pow(x, y)
     except OverflowError:
@@ -752,24 +639,8 @@ def _tempore_float_pow(x, y):
         return tempore_math.nan
 
 
-def tempore_prim_float_pow(v):
-    return tempore_Ret(_tempore_float_pow(v[0], v[1]))
-
-
-def tempore_prim_float_neg(v):
-    return tempore_Ret(-v)
-
-
-def tempore_prim_float_sqrt(v):
-    return tempore_Ret(tempore_math.nan if v < 0.0 else tempore_math.sqrt(v))
-
-
-def tempore_prim_float_atan(v):
-    return tempore_Ret(tempore_math.atan(v))
-
-
-def tempore_prim_float_atan2(v):
-    return tempore_Ret(tempore_math.atan2(v[0], v[1]))
+def tempore_float_sqrt(x):
+    return tempore_math.nan if x < 0.0 else tempore_math.sqrt(x)
 
 
 # Conversions between natural numbers and floats: a natural number to the
@@ -778,21 +649,21 @@ def tempore_prim_float_atan2(v):
 # run-time error for infinity.
 
 
-def tempore_prim_float_of_nat(v):
+def tempore_float_of_nat(n):
     try:
-        return tempore_Ret(float(v))
+        return float(n)
     except OverflowError:
-        return tempore_Ret(tempore_math.inf)
+        return tempore_math.inf
 
 
-def tempore_prim_nat_of_float(v):
-    if not v > 0.0:
-        return tempore_Ret(0)
-    if v == tempore_math.inf:
+def tempore_nat_of_float(x):
+    if not x > 0.0:
+        return 0
+    if x == tempore_math.inf:
         raise tempore_RuntimeError(
             "Conversion of infinity to a natural number"
         )
-    return tempore_Ret(int(v))
+    return int(x)
 
 
 # Arithmetic on integers, unbounded, as values of the subclass tempore_Int of
@@ -804,38 +675,21 @@ class tempore_Int(int):
     __slots__ = ()
 
 
-def tempore_prim_int_add(v):
-    return tempore_Ret(tempore_Int(v[0] + v[1]))
-
-
-def tempore_prim_int_mul(v):
-    return tempore_Ret(tempore_Int(v[0] * v[1]))
-
-
-def tempore_prim_int_sub(v):
-    return tempore_Ret(tempore_Int(v[0] - v[1]))
-
-
 def _tempore_int_quotient(a, b):
     q = abs(a) // abs(b)
     return -q if (a < 0) != (b < 0) else q
 
 
-def tempore_prim_int_div(v):
-    if v[1] == 0:
+def tempore_int_div(a, b):
+    if b == 0:
         raise tempore_RuntimeError("Division by zero")
-    return tempore_Ret(tempore_Int(_tempore_int_quotient(v[0], v[1])))
+    return tempore_Int(_tempore_int_quotient(a, b))
 
 
-def tempore_prim_int_mod(v):
-    if v[1] == 0:
+def tempore_int_mod(a, b):
+    if b == 0:
         raise tempore_RuntimeError("Modulo by zero")
-    quotient = _tempore_int_quotient(v[0], v[1])
-    return tempore_Ret(tempore_Int(v[0] - v[1] * quotient))
-
-
-def tempore_prim_int_neg(v):
-    return tempore_Ret(tempore_Int(-v))
+    return tempore_Int(a - b * _tempore_int_quotient(a, b))
 
 
 # Conversions of integers: a natural number to the same integer; an integer to
@@ -844,31 +698,58 @@ def tempore_prim_int_neg(v):
 # truncated toward zero, zero for NaN, and a run-time error for infinity.
 
 
-def tempore_prim_int_of_nat(v):
-    return tempore_Ret(tempore_Int(v))
-
-
-def tempore_prim_nat_of_int(v):
-    return tempore_Ret(max(0, int(v)))
-
-
-def tempore_prim_float_of_int(v):
+def tempore_float_of_int(n):
     try:
-        return tempore_Ret(float(v))
+        return float(n)
     except OverflowError:
-        return tempore_Ret(tempore_math.inf if v > 0 else -tempore_math.inf)
+        return tempore_math.inf if n > 0 else -tempore_math.inf
 
 
-def tempore_prim_int_of_float(v):
-    if v != v:
-        return tempore_Ret(tempore_Int(0))
-    if v == tempore_math.inf or v == -tempore_math.inf:
+def tempore_int_of_float(x):
+    if x != x:
+        return tempore_Int(0)
+    if x == tempore_math.inf or x == -tempore_math.inf:
         raise tempore_RuntimeError("Conversion of infinity to an integer")
-    return tempore_Ret(tempore_Int(int(v)))
+    return tempore_Int(int(x))
 
 
-def tempore_prim_to_string(v):
-    return tempore_Ret(tempore_to_string(v))
+# The primitives as functions of one argument, the pair of the operands of a
+# binary primitive, for the programs that use a primitive other than by
+# applying it to a pair.
+
+tempore_prim_compare_eq = lambda v: tempore_eq(v[0], v[1])
+tempore_prim_compare_lt = lambda v: tempore_lt(v[0], v[1])
+tempore_prim_compare_gt = lambda v: tempore_gt(v[0], v[1])
+tempore_prim_compare_le = lambda v: tempore_le(v[0], v[1])
+tempore_prim_compare_ge = lambda v: tempore_ge(v[0], v[1])
+tempore_prim_compare_ne = lambda v: tempore_ne(v[0], v[1])
+tempore_prim_nat_add = lambda v: v[0] + v[1]
+tempore_prim_nat_mul = lambda v: v[0] * v[1]
+tempore_prim_nat_sub = lambda v: max(0, v[0] - v[1])
+tempore_prim_nat_div = lambda v: tempore_nat_div(v[0], v[1])
+tempore_prim_nat_mod = lambda v: tempore_nat_mod(v[0], v[1])
+tempore_prim_float_add = lambda v: v[0] + v[1]
+tempore_prim_float_mul = lambda v: v[0] * v[1]
+tempore_prim_float_sub = lambda v: v[0] - v[1]
+tempore_prim_float_div = lambda v: tempore_float_div(v[0], v[1])
+tempore_prim_float_pow = lambda v: tempore_float_pow(v[0], v[1])
+tempore_prim_float_neg = lambda x: -x
+tempore_prim_float_of_nat = tempore_float_of_nat
+tempore_prim_nat_of_float = tempore_nat_of_float
+tempore_prim_float_sqrt = tempore_float_sqrt
+tempore_prim_float_atan = lambda x: tempore_math.atan(x)
+tempore_prim_float_atan2 = lambda v: tempore_math.atan2(v[0], v[1])
+tempore_prim_int_add = lambda v: tempore_Int(v[0] + v[1])
+tempore_prim_int_mul = lambda v: tempore_Int(v[0] * v[1])
+tempore_prim_int_sub = lambda v: tempore_Int(v[0] - v[1])
+tempore_prim_int_div = lambda v: tempore_int_div(v[0], v[1])
+tempore_prim_int_mod = lambda v: tempore_int_mod(v[0], v[1])
+tempore_prim_int_neg = lambda n: tempore_Int(-n)
+tempore_prim_int_of_nat = lambda n: tempore_Int(n)
+tempore_prim_nat_of_int = lambda n: max(0, int(n))
+tempore_prim_float_of_int = tempore_float_of_int
+tempore_prim_int_of_float = tempore_int_of_float
+tempore_prim_to_string = lambda v: tempore_to_string(v)
 
 
 # The pretty-printing engine of OCaml's Format module (Oppen, Prettyprinting,
@@ -1218,8 +1099,9 @@ def tempore_unhandled(op, arg):
 
 
 class tempore_Run:
-    """A run command: the function that returns its computation, and the
-    default implementations declared above it, by operation."""
+    """A run command: the function that executes its computation and returns
+    its value, and the default implementations declared above it, by
+    operation."""
 
     __slots__ = ("comp", "defaults")
 
@@ -1231,8 +1113,17 @@ class tempore_Run:
 def tempore_execute_run(run: tempore_Run, defaults: bool = True) -> object:
     """The value of the run command `run`, executed by the runtime
     `tempore_rt`, with the default implementations declared above it if
-    `defaults`, and else with none."""
-    return tempore_execute(run.comp(), run.defaults if defaults else None)
+    `defaults`, and else with none. A recursion deeper than the Python
+    interpreter allows is a run-time error."""
+    tempore_rt.start(run.defaults if defaults else None)
+    try:
+        return run.comp()
+    except RecursionError:
+        raise tempore_RuntimeError(
+            "Recursion deeper than the Python interpreter allows"
+        ) from None
+    finally:
+        tempore_rt.start(None)
 
 
 # The exit code of a program whose run has failed, as that of the

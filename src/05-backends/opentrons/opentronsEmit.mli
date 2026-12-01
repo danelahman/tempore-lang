@@ -1,8 +1,9 @@
-(** Compilation of Tempore programs to Python.
+(** Compilation of Tempore programs to direct-style Python.
 
     A program compiles to Python definitions over a runtime, {!runtime}, that is
-    included verbatim before them. Grades are erased: [box] binds the value it
-    boxes and [unbox] binds the value it unboxes.
+    included verbatim before them. A computation is a sequence of statements
+    that returns its value. Grades are erased: [box] and [unbox] bind the value
+    they box or unbox, under the name of that value where it is a variable.
 
     {2 Values}
 
@@ -15,62 +16,84 @@
     [tag] numbers the label in the order of labels the comparison primitives use
     ({!OpentronsNames.constructor}). A value of a constructor is an instance
     [con_Label(arg)] of its class, [con_Label()] for a constant constructor, and
-    a pattern of the constructor tests [type(v) is con_Label]. The lists are
-    built from the constructors [[]] and [::], the classes [con_nil] and
-    [con_cons]. A function is a Python function from its argument to a
-    computation, and a handler is [Handler(ret, clauses)], its return case and
-    its operation cases, by operation. The components of a value nested deeper
-    than a fixed bound are bound to temporaries, as Python limits the nesting of
-    parentheses in an expression.
+    a pattern of the constructor tests [type(v) is con_Label]. A list literal is
+    [list(v1, ..., vn)] and [v :: l] is [cons(v, l)], over the classes [con_nil]
+    and [con_cons]. The components of a value nested deeper than a fixed bound
+    are bound to variables, as Python limits the nesting of parentheses.
 
-    {2 Computations}
+    {2 Functions and computations}
 
-    A computation is a Python expression for its effect tree: [Ret(v)],
-    [Bind(c, k)], [App(f, v)], [Perform(op, v, k)], [Handle(c, h)] or
-    [Delay(q, c)], where [q] is the exact duration as a [Fraction]. The
-    runtime's abstract machine [execute] runs an effect tree with an explicit
-    stack of frames, split at the handlers into segments, so that the depth of
-    the Python stack does not grow with the program's recursion and a
-    continuation, captured by sharing the persistent stack, may be dropped or
-    resumed more than once. Handlers are deep, as in the interpreter. A
-    function's body is a sequence of statements that returns the effect tree of
-    the body: a match is a chain of tests of its subject and bindings of the
-    pattern's variables, and the computations of the cases of a match nested in
-    more than a fixed number of cases are lifted, as Python limits the levels of
-    indentation. Continuations of [do] are lifted out of their function to
-    definitions at the level of its body, each taking as parameters the
-    variables it uses that other lifted definitions bind, so that the nesting of
-    the Python source follows that of the functions and cases of the program and
-    not the length of its sequences.
+    A function bound by a [let] or a top-level definition is a Python function
+    [def f(x1, ..., xn)] of the parameters of its curried form, a unit parameter
+    left out, under the name of the variable; an application to all its
+    parameters is a call [f(v1, ..., vn)], and any other use of it a lambda of
+    each remaining parameter. Any other function is a Python function of one
+    parameter, a lambda where its body is an expression. Each variable is named
+    by its {!OpentronsNames.variable}, followed by [_] if that is a keyword, a
+    builtin or a name the module reserves, and by a number from 2 where the name
+    is already taken in its Python scope, so that each name of a scope is bound
+    by one variable, or by one variable on each branch of a match.
 
-    {2 Names}
+    A [let] of a computation is an assignment of its value, a sequence is a
+    sequence of statements, and a match is a chain of tests of its subject in
+    [if] and [elif], the last case in [else], the match being exhaustive, its
+    variables bound by assignments; the cases of a match nested in more than a
+    fixed number of blocks are compiled to local functions, as Python limits the
+    levels of indentation. A computation the desugarer binds to a variable to
+    use it once, as in an argument [f (g x)], is inlined where that keeps the
+    order of evaluation, as in [f(g(x))], and is otherwise assigned to a
+    variable. The functions of the standard library that apply a primitive to
+    their parameters, the identity and the boolean negation, conjunction and
+    disjunction are inlined: a primitive is an operator of Python where it has
+    the same semantics, as [x + y] for natural numbers, and otherwise a function
+    of the runtime with the interpreter's semantics, except that [to_string]
+    prints functions and handlers as [<fun>] and [<handler>]. Only the top-level
+    definitions that the [run] commands and the default implementations use are
+    compiled.
 
-    Each variable is named by {!OpentronsNames.identifier}; a primitive by the
-    runtime function implementing it with the interpreter's semantics, except
-    that [to_string] prints functions and handlers as [<fun>] and [<handler>].
-    Only the top-level definitions that the [run] commands and the default
-    implementations use are compiled ({!Performers.reachable}).
+    Recursion is recursion of Python functions. A self tail call of a function
+    whose body creates no function is an iteration of a loop [while True:] that
+    assigns the arguments to the parameters, and runs at any depth; any other
+    recursion runs within the depth of the Python stack, beyond which the run
+    ends with a run-time error.
 
-    {2 Operations}
+    {2 Operations and delays}
 
     Each operation is declared once by [op_Op = Operation("Op", bounds)]
     ({!OpentronsNames.operation}), with the bounds of its running time if it has
-    any other than [\[0, ∞)], and is referred to by [op_Op] in operation calls,
-    handlers, default implementations and binding dictionaries. An operation
-    call that no handler handles calls the binding function of the operation, if
-    the runtime has one, monitored against the bounds of the running time of the
-    operation if it has any other than [\[0, ∞)]; otherwise, where the runtime
-    runs default implementations, as {!plain_program} does and a protocol on the
-    robot does not, it runs the default implementation of the operation declared
-    above the [run] command, outside every handler; otherwise the run ends at
-    the call. A [delay q] delays for [q] units of the program, converted to
-    seconds by the runtime's time unit. *)
+    any other than [\[0, ∞)], and is referred to by [op_Op] in handlers, default
+    implementations and binding dictionaries. An operation call [perform Op v]
+    is the call [op_Op(v)], [op_Op()] for the unit value, which performs it: by
+    the innermost installed handler that has a case for it, else by the binding
+    function of the operation, if the runtime has one, monitored against the
+    bounds of the running time of the operation if it has any other than
+    [\[0, ∞)]; otherwise, where the runtime runs default implementations, as
+    {!plain_program} does and a protocol on the robot does not, by the default
+    implementation of the operation declared above the [run] command, with no
+    handler installed; otherwise the run ends at the call. A [delay q] is
+    [delay(q)], which delays for [q] units of the program, converted to seconds
+    by the runtime's time unit.
+
+    {2 Handlers}
+
+    The handlers of the compiled code must be tail-resumptive
+    ({!TailResumptive}): each operation case resumes its continuation exactly
+    once on every path, in tail position, and uses it in no other way. A case is
+    then a function from the argument of the operation to the value the
+    continuation is resumed with, its resumption [continue k with v] the
+    statement [return v], and a handler is [Handler(cases, ret)], its cases by
+    operation and its return case, omitted where it returns its input.
+    [handle c with h] is the block [with handling(h):] around the statements of
+    [c], followed by the return case applied to their value unless it is known
+    to return its input. Handlers are deep: the runtime keeps a stack of the
+    installed handlers, a case runs with the handlers outside its own installed,
+    and an operation that a handler has no case for is forwarded to the handlers
+    outside it, so that a function performs its operations under the handlers
+    installed where it is called. *)
 
 val runtime : string
-(** The source of the runtime. Its global names, and those of the definitions
-    the compiler introduces at the top level of the module, begin with
-    [tempore_] or [_tempore_]; the top-level definitions of the program are
-    named by {!OpentronsNames.identifier}. *)
+(** The source of the runtime. Its global names begin with [tempore_] or
+    [_tempore_]. *)
 
 val python_string : string -> string
 (** [python_string s] is a Python string literal, in ASCII, of the UTF-8 string
@@ -81,15 +104,12 @@ val dictionary : (string * string) list -> string
 (** [dictionary entries] is a Python dictionary display of [entries], each a
     key, written as a {!python_string}, and a Python expression. *)
 
-val dictionary_display : (string * string) list -> string
-(** [dictionary_display entries] is a Python dictionary display of [entries],
-    each a key and a value, both Python expressions. *)
-
 val fraction : Grades.Rational.t -> string
 (** [fraction q] is a Python expression of the exact rational [q], a [Fraction].
 *)
 
 val compile :
+  ?avoid:string list ->
   operations:
     (Language.Ast.operation
     * (Grades.Rational.t Grades.Grade.bound
@@ -98,7 +118,7 @@ val compile :
     list ->
   ('rho, 'eps) Language.Ast.command list ->
   string
-(** [compile ~operations commands] is the Python source of the compiled
+(** [compile ?avoid ~operations commands] is the Python source of the compiled
     desugared [commands], accepted by the typechecker, of a program, the
     standard library's included, whose declared operations are [operations],
     each with the bounds of its running time if it has any, the upper end
@@ -106,9 +126,17 @@ val compile :
     the order of their tags, and the operations [operations], in order,
     followed, without bounds, by those the program refers to that [operations]
     lacks; defines the program's top-level definitions and default
-    implementations; and binds [tempore_RUNS] to the tuple of its [run]
-    commands, each a [tempore_Run] of the function returning its computation and
-    the default implementations declared above it. *)
+    implementations, and a function [run_n] for each [run] command; and binds
+    [tempore_RUNS] to the tuple of its [run] commands, each a [tempore_Run] of
+    its function and the default implementations declared above it. The names it
+    defines at the top level of the module avoid [avoid], the names of the
+    binding file, and [metadata], [requirements], [run] and [setup].
+
+    @raise Utils.Error.Error
+      a compilation error at the first operation case of a handler of the
+      compiled code that is not tail-resumptive, at the offending occurrence of
+      its continuation or at the end of the branch that does not resume it, or
+      at a continuation bound by a pattern other than a variable or [_]. *)
 
 val plain_program :
   operations:
@@ -131,4 +159,6 @@ val plain_program :
     A run-time error is reported on the standard error as the interpreter
     reports it, and ends the program. As for the command-line interpreter, the
     exit code is 3 if a run has failed and 0 otherwise. Imported as a module, it
-    executes nothing. *)
+    executes nothing.
+
+    @raise Utils.Error.Error as {!compile}. *)

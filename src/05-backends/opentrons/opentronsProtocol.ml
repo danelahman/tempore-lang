@@ -199,11 +199,6 @@ let binding_errors ~compiled ~binding_name binding =
       Some
         (Printf.sprintf "%s, line %d: the name `%s` is defined by the protocol"
            binding_name line x)
-    else if List.mem x compiled_names then
-      Some
-        (Printf.sprintf
-           "%s, line %d: the name `%s` is defined by the compiled program"
-           binding_name line x)
     else None
   in
   List.filter_map check defined
@@ -280,7 +275,11 @@ let performers ~operations ~binding commands =
     (Performers.reachable commands)
 
 let protocol options ~operations ~compound ~binding_name ~binding commands =
-  let compiled = OpentronsEmit.compile ~operations commands in
+  let avoid =
+    List.map fst (top_level_names binding)
+    @ List.map fst (code_identifiers binding)
+  in
+  let compiled = OpentronsEmit.compile ~avoid ~operations commands in
   let bound = bound_by ~operations binding
   and compound op =
     List.exists (fun op' -> Ast.OpName.string_of op' = op) compound
@@ -335,7 +334,16 @@ let protocol options ~operations ~compound ~binding_name ~binding commands =
             "        protocol,";
             "        tempore_RUNS,";
             "        setup,";
-            "        " ^ OpentronsEmit.dictionary_display bindings ^ ",";
+            (match bindings with
+            | [] -> "        {},"
+            | _ ->
+                String.concat "\n"
+                  ("        {"
+                   :: List.map
+                        (fun (op, f) ->
+                          Printf.sprintf "            %s: %s," op f)
+                        bindings
+                  @ [ "        }," ]));
             "        time_unit="
             ^ OpentronsEmit.fraction options.time_unit
             ^ ",";

@@ -132,8 +132,9 @@ Command-line options:
 - `--timeline` prints the [timeline](#interpreter) of each run after its result,
   as a table, with long grades shortened. 
 - `--timeline-full` prints the timeline with the grades in full.
-- `--emit-opentrons <file.py>` typechecks the files, compiles them to Python, 
-  and writes them to `file.py`, without running them. A file name without a
+- `--emit-opentrons <file.py>` typechecks the files, compiles them to
+  direct-style Python, and writes them to `file.py`, without running them. The
+  handlers the runs use must be tail-resumptive. A file name without a
   directory names a file in `_opentrons/protocols`.
 - `--emit-arduino <directory>` typechecks the files, compiles them to C++, and
   writes them to `directory`, without running them. A name without a directory
@@ -766,7 +767,8 @@ The proof-of-concept Opentrons backend compiles the program to a single-file
 Opentrons Python protocol for the Opentrons Flex, accepted by the Opentrons
 App and by the simulator `opentrons_simulate`. A binding file in Python loads
 the labware, pipettes and modules and implements the operations. The program
-is executed by an abstract machine included in the file, and run-time
+compiles to direct-style Python that can be read as the program, its
+handlers, which must be tail-resumptive, to Python functions, and run-time
 monitors check the running-time bounds of the operations. The details and the
 examples, in [`examples/opentrons/`](examples/opentrons/), are in
 [`src/05-backends/opentrons/README.md`](src/05-backends/opentrons/README.md).
@@ -1254,8 +1256,11 @@ as in [Millet](https://github.com/matijapretnar/millet):
   names.
 - `04-typechecker`: the type and grade inference and the explanation of
   diagnostics.
-- `05-backends`: the interpreter, the Arduino and Opentrons backends, and the
-  run timelines.
+- `05-backends`: the interpreter, the Arduino and Opentrons backends, the
+  check of tail-resumptive handlers they share, the analysis of the performers
+  of operations, and the run timelines. `opentrons-machine/` keeps a
+  compilation to Python effect trees run by an abstract machine, with general
+  handlers, which the command line and the web interface do not offer.
 - `06-loader`: the loading of programs through the stages above, with the
   standard library `stdlib.tpe`.
 - `07-user-interface`: the command line interface (`cli/`) and the web
@@ -1264,7 +1269,8 @@ as in [Millet](https://github.com/matijapretnar/millet):
 `tests/` holds the cram tests of the command line and the unit tests: the
 programs and expected outputs of the language at its top level, and one
 directory per component (`grades/`, `inference/`, `references/`, `headers/`
-for the headers of the examples, `arduino/`, `opentrons/`, `make/`, and
+for the headers of the examples, `arduino/`, `opentrons/`,
+`opentrons-machine/`, `make/`, and
 `web/` for the web interface), with the shared helpers in `support/` and the
 probes for optional tools in `probes/`.
 

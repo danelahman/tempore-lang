@@ -181,7 +181,9 @@ val opentrons : entry
 (** Opentrons protocols ({!OpentronsBackend.OpentronsProtocol}). The inputs are
     the binding file, the robot, the time unit and the monitor policy. Without a
     binding file the program compiles to a plain Python program
-    ({!OpentronsBackend.OpentronsEmit.plain_program}). The observer is the
+    ({!OpentronsBackend.OpentronsEmit.plain_program}). A program the backend
+    does not compile, such as one with a handler that is not tail-resumptive, is
+    a message of severity [Error] with its diagnostic. The observer is the
     timeline of the run ({!Timeline}), unfolded at first; its cells are grades,
     so the time unit does not apply to them. *)
 

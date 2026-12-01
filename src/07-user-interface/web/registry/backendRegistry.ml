@@ -182,8 +182,9 @@ let time_unit settings =
   | "hours" -> Rational.of_int 3600
   | _ -> Rational.of_int 1
 
-let opentrons_compile settings ~operations ~compound ~definitions:_ commands =
-  let binding = opentrons_setting settings "binding" in
+(* The protocol of [commands], or without a binding file the plain Python
+   program, with the messages of its compilation. *)
+let opentrons_output settings ~operations ~compound ~binding commands =
   if String.trim binding = "" then
     {
       code = Some (Emit.plain_program ~operations commands);
@@ -236,6 +237,23 @@ let opentrons_compile settings ~operations ~compound ~definitions:_ commands =
               errors;
         }
 
+let opentrons_compile settings ~operations ~compound ~definitions:_ commands =
+  let binding = opentrons_setting settings "binding" in
+  try opentrons_output settings ~operations ~compound ~binding commands
+  with Utils.Error.Error d ->
+    {
+      code = None;
+      language = "python";
+      messages =
+        [
+          {
+            severity = Error;
+            text = String.trim (Format.asprintf "%t" (Utils.Diagnostic.print d));
+            diagnostic = Some d;
+          };
+        ];
+    }
+
 (* The timeline titled with the unit of duration. *)
 let opentrons_observer settings =
   let unit =
@@ -253,8 +271,9 @@ let opentrons =
     key = "opentrons";
     name = "Opentrons";
     description =
-      "Opentrons protocols in Python, with monitors of the running times of \
-       operations; interpreter runs record a timeline.";
+      "Opentrons protocols in direct-style Python, whose handlers must be \
+       tail-resumptive, with monitors of the running times of operations; \
+       interpreter runs record a timeline.";
     inputs = opentrons_inputs;
     compiler =
       Some

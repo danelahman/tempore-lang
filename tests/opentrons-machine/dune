@@ -1,0 +1,20 @@
+; The backend of Python effect trees run by an abstract machine
+; (src/05-backends/opentrons-machine), which supports general handlers and is
+; not offered by the command line: programs compiled by machine_emit.exe,
+; run as Python programs and compared with the interpreter. Skipped unless
+; Python 3.10 or later is available.
+
+(executable
+ (name machine_emit)
+ (libraries utils grades loader cliInterpreter opentronsMachine testPrograms))
+
+(cram
+ (enabled_if
+  (= %{read:../probes/python/python-available} "true\n"))
+ (deps
+  %{project_root}/tempore
+  %{project_root}/tests/helpers.sh
+  machine_emit.exe
+  (glob_files *.tpe)
+  (source_tree %{project_root}/examples/handlers)
+  (source_tree %{project_root}/examples/banked_traces)))

@@ -1,7 +1,8 @@
 ; Parity of the Python compilation of programs with the interpreter, the
-; monitors of the running-time bounds of operations, and the Opentrons
-; protocols of the examples, run with a stub of the opentrons package. Skipped
-; unless Python 3.10 or later is available.
+; compiled Python of a few programs, the refusal of handlers that are not
+; tail-resumptive, the monitors of the running-time bounds of operations, and
+; the Opentrons protocols of the examples, run with a stub of the opentrons
+; package. Skipped unless Python 3.10 or later is available.
 
 (cram
  (enabled_if

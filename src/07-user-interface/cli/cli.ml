@@ -343,8 +343,9 @@ let parse_args_to_config () =
               directory component names a directory in _arduino/projects" );
            ( "--emit-opentrons",
              Arg.String (fun filename -> emit_opentrons := Some filename),
-             " Typecheck the files and write them, compiled to Python, to the \
-              given file, without running them; a file name without a \
+             " Typecheck the files and write them, compiled to direct-style \
+              Python, to the given file, without running them; the handlers \
+              the runs use must be tail-resumptive, and a file name without a \
               directory names a file in _opentrons/protocols" );
            ( "--grades",
              Arg.Set_string grades,

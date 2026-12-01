@@ -8982,9 +8982,11 @@ single-dash form of the help option is not accepted.
     --emit-arduino     Typecheck the files and write them, compiled to C++, to the
                        given directory, without running them; a name without a
                        directory component names a directory in _arduino/projects
-    --emit-opentrons   Typecheck the files and write them, compiled to Python, to
-                       the given file, without running them; a file name without a
-                       directory names a file in _opentrons/protocols
+    --emit-opentrons   Typecheck the files and write them, compiled to
+                       direct-style Python, to the given file, without running
+                       them; the handlers the runs use must be tail-resumptive,
+                       and a file name without a directory names a file in
+                       _opentrons/protocols
     --grades           Select the grade algebra (default: time-lower-bound);
                        accepted:
         Time:

@@ -3,21 +3,11 @@ module Const = Language.Const
 module Primitives = Language.Primitives
 module Names = OpentronsNames
 module VariableSet = Ast.VariableSet
+module VariableMap = Ast.VariableMap
+module StringSet = Set.Make (String)
+module IntMap = Map.Make (Int)
 
 let runtime = Opentrons_runtime.contents
-
-(* Python source: lines, and blocks of a header line and an indented body. *)
-type stmt = Line of string | Block of string * stmt list
-
-(* The lines of a statement, indented by [indent], prepended to [acc] in
-   reverse order. *)
-let rec lines indent acc = function
-  | Line s -> (indent ^ s) :: acc
-  | Block (header, body) ->
-      List.fold_left (lines (indent ^ "    ")) ((indent ^ header) :: acc) body
-
-let render stmts =
-  String.concat "\n" (List.rev (List.fold_left (lines "") [] stmts)) ^ "\n"
 
 (* Literals. *)
 
@@ -54,25 +44,424 @@ let python_float f =
       let s = Printf.sprintf "%.17g" f in
       if String.exists (fun c -> c = '.' || c = 'e') s then s else s ^ ".0"
 
-let constant = function
-  | Const.Nat n -> Z.to_string n
-  | Const.Int n -> Printf.sprintf "tempore_Int(%s)" (Z.to_string n)
-  | Const.String s -> python_string s
-  | Const.Boolean b -> if b then "True" else "False"
-  | Const.Float f -> python_float f
-
 (* An exact rational as a Python [Fraction]. *)
 let fraction q =
   Printf.sprintf "tempore_Fraction(%s, %s)"
     (Z.to_string (Grades.Rational.num q))
     (Z.to_string (Grades.Rational.den q))
 
-let tuple = function
-  | [] -> "()"
-  | [ e ] -> "(" ^ e ^ ",)"
-  | es -> "(" ^ String.concat ", " es ^ ")"
+let dictionary entries =
+  "{"
+  ^ String.concat ", "
+      (List.map (fun (key, value) -> python_string key ^ ": " ^ value) entries)
+  ^ "}"
 
-(* The runtime function of each primitive. *)
+(* Python expressions. A hole stands for the value of a computation whose
+   evaluation is pending: it is replaced by the computation's expression or
+   by the name of a variable bound to its value ({!settle}). *)
+type expr =
+  | Name of string
+  | Atom of string  (** a literal *)
+  | Call of expr * expr list
+  | Tuple of expr list
+  | Attribute of expr * string
+  | Subscript of expr * int
+  | Binary of string * int * expr * expr
+      (** a left-associative binary operator and its precedence *)
+  | Compare of string * expr * expr
+  | Unary of string * int * expr
+  | Lambda of string list * expr
+  | Hole of int
+
+(* The precedences of Python, from the lowest. *)
+let precedence = function
+  | Lambda _ -> 0
+  | Binary (_, p, _, _) | Unary (_, p, _) -> p
+  | Compare _ -> 4
+  | Call _ | Attribute _ | Subscript _ -> 14
+  | Atom s when s <> "" && s.[0] = '-' -> 11
+  | Name _ | Atom _ | Tuple _ | Hole _ -> 15
+
+let rec print e =
+  match e with
+  | Name s | Atom s -> s
+  | Call (f, args) ->
+      operand 14 f ^ "(" ^ String.concat ", " (List.map print args) ^ ")"
+  | Tuple [] -> "()"
+  | Tuple [ e ] -> "(" ^ print e ^ ",)"
+  | Tuple es -> "(" ^ String.concat ", " (List.map print es) ^ ")"
+  | Attribute (e, a) -> operand 14 e ^ "." ^ a
+  | Subscript (e, i) -> operand 14 e ^ "[" ^ string_of_int i ^ "]"
+  | Binary (op, p, l, r) -> operand p l ^ " " ^ op ^ " " ^ operand (p + 1) r
+  | Compare (op, l, r) -> operand 5 l ^ " " ^ op ^ " " ^ operand 5 r
+  | Unary (op, p, e) -> op ^ operand p e
+  | Lambda (ps, body) ->
+      "lambda"
+      ^ (match ps with [] -> "" | _ -> " " ^ String.concat ", " ps)
+      ^ ": " ^ print body
+  | Hole _ -> invalid_arg "OpentronsEmit.print: a pending value"
+
+and operand p e = if precedence e < p then "(" ^ print e ^ ")" else print e
+
+let call name args = Call (Name name, args)
+
+(* Whether [e] is a literal of a natural number, an integer, a string or a
+   boolean, whose comparison with a value of its type by the operators of
+   Python is that of the comparison primitives. *)
+let exact_literal = function
+  | Atom s ->
+      s <> ""
+      && (s.[0] = '"'
+         || String.for_all (function '0' .. '9' | '-' -> true | _ -> false) s)
+  | Name ("True" | "False") -> true
+  | Call (Name "tempore_Int", [ Atom _ ]) -> true
+  | _ -> false
+
+(* Whether evaluating [e] has no effect: it calls no function other than the
+   constructors of values. *)
+let rec pure = function
+  | Name _ | Atom _ | Lambda _ -> true
+  | Call (Name f, args)
+    when String.starts_with ~prefix:"tempore_con_" f
+         || List.mem f [ "tempore_Int"; "tempore_list"; "tempore_cons" ] ->
+      List.for_all pure args
+  | Tuple es -> List.for_all pure es
+  | Attribute (e, _) | Subscript (e, _) -> pure e
+  | Call _ | Binary _ | Compare _ | Unary _ | Hole _ -> false
+
+let rec has_hole = function
+  | Hole _ -> true
+  | Name _ | Atom _ -> false
+  | Call (f, args) -> has_hole f || List.exists has_hole args
+  | Tuple es -> List.exists has_hole es
+  | Attribute (e, _) | Subscript (e, _) | Unary (_, _, e) | Lambda (_, e) ->
+      has_hole e
+  | Binary (_, _, l, r) | Compare (_, l, r) -> has_hole l || has_hole r
+
+(* The greatest nesting of parentheses in [e]. *)
+let rec nesting = function
+  | Name _ | Atom _ | Hole _ -> 0
+  | Call (f, args) ->
+      max (nesting f) (1 + List.fold_left max 0 (List.map nesting args))
+  | Tuple es -> 1 + List.fold_left max 0 (List.map nesting es)
+  | Attribute (e, _) | Unary (_, _, e) | Lambda (_, e) -> nesting e
+  | Subscript (e, _) -> 1 + nesting e
+  | Binary (_, _, l, r) | Compare (_, l, r) -> 1 + max (nesting l) (nesting r)
+
+(* The greatest nesting of parentheses of a component of a value; a component
+   nested deeper is bound to a variable. CPython accepts at most 200 nested
+   parentheses. *)
+let max_nesting = 90
+
+(* The greatest number of blocks around a statement; the body of a case or a
+   handled computation nested deeper is compiled to a local function. CPython
+   accepts at most 100 levels of indentation. *)
+let max_depth = 40
+
+(* Python statements. *)
+type stmt =
+  | Line of string
+  | Block of string * stmt list
+  | If of (expr * stmt list) list * stmt list
+      (** the conditions and bodies of the branches, and the body of [else], if
+          not empty *)
+  | Bracket of string * stmt list * string
+      (** a line opening a bracket, the lines inside it and the line closing it
+      *)
+  | Blank
+
+(* The lines of a statement, indented by [indent], prepended to [acc] in
+   reverse order. The [else] of an [If] whose body is an [If] is an
+   [elif]. *)
+let rec lines indent acc = function
+  | Line s -> (indent ^ s) :: acc
+  | Blank -> "" :: acc
+  | Block (header, body) ->
+      body_lines (indent ^ "    ") ((indent ^ header) :: acc) body
+  | Bracket (opening, items, closing) ->
+      (indent ^ closing)
+      :: List.fold_left
+           (lines (indent ^ "    "))
+           ((indent ^ opening) :: acc)
+           items
+  | If (branches, otherwise) ->
+      let rec flatten branches = function
+        | [ If (branches', otherwise') ] ->
+            flatten (branches @ branches') otherwise'
+        | otherwise -> (branches, otherwise)
+      in
+      let branches, otherwise = flatten branches otherwise in
+      let acc, _ =
+        List.fold_left
+          (fun (acc, keyword) (condition, body) ->
+            ( body_lines (indent ^ "    ")
+                ((indent ^ keyword ^ " " ^ print condition ^ ":") :: acc)
+                body,
+              "elif" ))
+          (acc, "if") branches
+      in
+      if otherwise = [] then acc
+      else body_lines (indent ^ "    ") ((indent ^ "else:") :: acc) otherwise
+
+and body_lines indent acc = function
+  | [] -> (indent ^ "pass") :: acc
+  | body -> List.fold_left (lines indent) acc body
+
+let render stmts =
+  String.concat "\n" (List.rev (List.fold_left (lines "") [] stmts)) ^ "\n"
+
+(* Terms. *)
+
+let rec strip_pattern (p : _ Ast.pattern) =
+  match p.it with Ast.PAnnotated (p, _) -> strip_pattern p | _ -> p
+
+let rec strip_expression (e : _ Ast.expression) =
+  match e.it with Ast.Annotated (e, _) -> strip_expression e | _ -> e
+
+let bound_variable = TailResumptive.bound_variable
+
+let is_unit_pattern p =
+  match (strip_pattern p).it with Ast.PTuple [] -> true | _ -> false
+
+(* Whether [p] binds no variable and matches every value of its type that is
+   not tested: a wildcard or the unit pattern. *)
+let binds_nothing p =
+  match (strip_pattern p).it with
+  | Ast.PNonbinding | Ast.PTuple [] -> true
+  | _ -> false
+
+(* The number of occurrences of the variable [x] in a term. *)
+let rec occurrences_expression x (e : _ Ast.expression) =
+  match e.it with
+  | Ast.Var y -> if Ast.Variable.equal x y then 1 else 0
+  | _ ->
+      Ast.fold_expression
+        ~expression:(fun e n -> n + occurrences_expression x e)
+        ~abstraction:(fun (_, c) n -> n + occurrences x c)
+        e 0
+
+and occurrences x (c : _ Ast.computation) =
+  Ast.fold_computation
+    ~expression:(fun e n -> n + occurrences_expression x e)
+    ~computation:(fun c n -> n + occurrences x c)
+    ~abstraction:(fun (_, c) n -> n + occurrences x c)
+    c 0
+
+(* The variable [p] binds if it is a variable the desugarer introduced and
+   [c] uses it once. *)
+let single_use_synthetic p c =
+  match bound_variable p with
+  | Some t when Ast.Variable.is_synthetic t && occurrences t c = 1 -> Some t
+  | _ -> None
+
+(* Whether the return case [(p, c)] returns its input. *)
+let identity_return ((p, c) : _ Ast.abstraction) =
+  match (bound_variable p, c.it) with
+  | Some x, Ast.Return e -> (
+      match (strip_expression e).it with
+      | Ast.Var y -> Ast.Variable.equal x y
+      | _ -> false)
+  | _ -> false
+
+(* The emission. *)
+
+(* How a known function is called: [Unit] parameters are left out of its
+   Python parameters, so that a function of the unit value is a function of
+   no parameters. *)
+type param = Unit | Plain
+
+(* A function whose every application to all its parameters is compiled to
+   [build] of the arguments, one per parameter: a function defined by [def],
+   named [name], whose self tail calls are iterations of a loop if [loop], or
+   a function of the standard library inlined. *)
+type known = {
+  name : string option;
+  params : param list;
+  param_names : string list;  (** preferred names of the parameters *)
+  build : expr list -> expr;
+  loop : bool;
+}
+
+(* What a variable denotes. *)
+type binding =
+  | Value of expr  (** a Python expression without holes *)
+  | Known of known
+  | Handler_value of expr * bool
+      (** a handler, and whether its return case returns its input *)
+  | Pending of int  (** the value of a pending computation *)
+
+(* A pending computation: an expression with an effect, whose evaluation is
+   ordered, a pure expression, or a partial application of a known
+   function. *)
+type entry = Effect of expr | Pure of expr | Partial of known * expr list
+
+type ctx = {
+  env : binding VariableMap.t;
+  globals : VariableSet.t;  (** the top-level definitions *)
+  top : bool;  (** whether the code emitted is at the top level of the module *)
+  loop : bool;
+      (** whether a self tail call of a known function of [loop] is an iteration
+      *)
+  loop_params : string list;
+  depth : int;
+  avoid : StringSet.t;  (** further names avoided at the top level *)
+}
+
+(* The emission state: the names taken in the current Python scope, the
+   supply of identifiers of pending computations, the pending computations in
+   order of evaluation, those bound to variables, the operations referred to,
+   the top-level definitions referred to, whether a function was defined and
+   whether a self tail call was compiled to an iteration. *)
+type state = {
+  scope : StringSet.t;
+  next : int;
+  pending : (int * entry) list;
+  flushed : string IntMap.t;
+  operations : Ast.OpNameSet.t;
+  references : VariableSet.t;
+  closures : bool;
+  looped : bool;
+}
+
+let reserved ctx name =
+  Names.is_reserved name || (ctx.top && StringSet.mem name ctx.avoid)
+
+(* A fresh name of the current scope for [base]: [base], with [_] appended if
+   it is reserved, followed by a number from 2 if it is taken. *)
+let allocate ctx st base =
+  let base = if reserved ctx base then base ^ "_" else base in
+  let candidate i =
+    if i = 1 then base
+    else if base.[String.length base - 1] = '_' then base ^ string_of_int i
+    else Printf.sprintf "%s_%d" base i
+  in
+  let rec go i =
+    let n = candidate i in
+    if reserved ctx n || StringSet.mem n st.scope then go (i + 1) else n
+  in
+  let n = go 1 in
+  (n, { st with scope = StringSet.add n st.scope })
+
+let operation op st =
+  ( Names.operation op,
+    { st with operations = Ast.OpNameSet.add op st.operations } )
+
+let bind ctx x b = { ctx with env = VariableMap.add x b ctx.env }
+
+(* The names a binding refers to. *)
+let rec names acc = function
+  | Name n -> StringSet.add n acc
+  | Atom _ | Hole _ -> acc
+  | Call (f, args) -> List.fold_left names (names acc f) args
+  | Tuple es -> List.fold_left names acc es
+  | Attribute (e, _) | Subscript (e, _) | Unary (_, _, e) | Lambda (_, e) ->
+      names acc e
+  | Binary (_, _, l, r) | Compare (_, l, r) -> names (names acc l) r
+
+(* A new Python scope for a function of the free variables [free]: the names
+   of the free variables are taken. The pending computations of the
+   enclosing scope are kept apart. *)
+let enter ctx st free =
+  let scope =
+    VariableSet.fold
+      (fun x acc ->
+        match VariableMap.find_opt x ctx.env with
+        | Some (Value e | Handler_value (e, _)) -> names acc e
+        | Some (Known { name = Some n; _ }) -> StringSet.add n acc
+        | Some (Known { name = None; _ }) | Some (Pending _) | None -> acc)
+      free StringSet.empty
+  in
+  ( { ctx with top = false; loop = false; loop_params = []; depth = 0 },
+    { st with scope; pending = []; flushed = IntMap.empty } )
+
+(* The state after a function, back in the scope of [outer]. *)
+let leave ~outer st =
+  {
+    st with
+    scope = outer.scope;
+    pending = outer.pending;
+    flushed = outer.flushed;
+  }
+
+let entry st id = List.assoc_opt id st.pending
+let remove st id = { st with pending = List.remove_assoc id st.pending }
+
+let push st e =
+  ( { st with next = st.next + 1; pending = st.pending @ [ (st.next, e) ] },
+    Pending st.next )
+
+(* The holes of [e] whose computations have an effect, in the order Python
+   evaluates them, each with whether its evaluation is deferred: inside a
+   lambda or the right operand of [and] or [or]. *)
+let rec holes st deferred acc = function
+  | Hole id -> (
+      match entry st id with
+      | Some (Effect e) -> (id, deferred) :: holes st deferred acc e
+      | Some (Pure _ | Partial _) | None -> acc)
+  | Name _ | Atom _ -> acc
+  | Call (f, args) ->
+      List.fold_left (holes st deferred) (holes st deferred acc f) args
+  | Tuple es -> List.fold_left (holes st deferred) acc es
+  | Attribute (e, _) | Subscript (e, _) | Unary (_, _, e) ->
+      holes st deferred acc e
+  | Lambda (_, e) -> holes st true acc e
+  | Binary (("and" | "or"), _, l, r) ->
+      holes st true (holes st deferred acc l) r
+  | Binary (_, _, l, r) | Compare (_, l, r) ->
+      holes st deferred (holes st deferred acc l) r
+
+let rec substitute st = function
+  | Hole id -> (
+      match IntMap.find_opt id st.flushed with
+      | Some n -> Name n
+      | None -> (
+          match entry st id with
+          | Some (Effect e | Pure e) -> substitute st e
+          | Some (Partial _) | None ->
+              invalid_arg "OpentronsEmit.substitute: no pending value"))
+  | (Name _ | Atom _) as e -> e
+  | Call (f, args) -> Call (substitute st f, List.map (substitute st) args)
+  | Tuple es -> Tuple (List.map (substitute st) es)
+  | Attribute (e, a) -> Attribute (substitute st e, a)
+  | Subscript (e, i) -> Subscript (substitute st e, i)
+  | Unary (op, p, e) -> Unary (op, p, substitute st e)
+  | Lambda (ps, e) -> Lambda (ps, substitute st e)
+  | Binary (op, p, l, r) -> Binary (op, p, substitute st l, substitute st r)
+  | Compare (op, l, r) -> Compare (op, substitute st l, substitute st r)
+
+(* [settle ctx st es] is the expressions [es], evaluated in order by a
+   statement, with their holes replaced. If Python evaluates the pending
+   computations with an effect in [es] exactly once each, in the order they
+   are pending and not deferred, each hole is replaced by its computation;
+   otherwise each such computation is first bound to a variable, in order,
+   and each hole is replaced by its variable. *)
+let settle ctx st es =
+  let order = List.rev (List.fold_left (holes st false) [] es) in
+  let effects =
+    List.filter_map
+      (function id, Effect _ -> Some id | _, (Pure _ | Partial _) -> None)
+      st.pending
+  in
+  if
+    List.for_all (fun (_, deferred) -> not deferred) order
+    && List.map fst order = effects
+  then
+    let es = List.map (substitute st) es in
+    (List.fold_left remove st effects, [], es)
+  else
+    let st, stmts =
+      List.fold_left
+        (fun (st, stmts) id ->
+          let e = substitute st (Hole id) in
+          let name, st = allocate ctx st "tmp" in
+          ( { (remove st id) with flushed = IntMap.add id name st.flushed },
+            Line (name ^ " = " ^ print e) :: stmts ))
+        (st, []) effects
+    in
+    (st, List.rev stmts, List.map (substitute st) es)
+
+(* Primitives. *)
+
 let primitive_function = function
   | Primitives.CompareEq -> "tempore_prim_compare_eq"
   | Primitives.CompareLt -> "tempore_prim_compare_lt"
@@ -108,395 +497,1083 @@ let primitive_function = function
   | Primitives.IntOfFloat -> "tempore_prim_int_of_float"
   | Primitives.ToString -> "tempore_prim_to_string"
 
-(* The emission context. Continuations and the computations bound by [do] are
-   lifted out of the function they occur in to definitions at the level of
-   its body, so that the nesting of the Python source follows the nesting of
-   functions and cases rather than the length of sequences. A lifted
-   definition takes as parameters the variables it uses that are bound in
-   lifted definitions, [local]; the others it reads from the enclosing
-   function. [in_lifted] is whether the code emitted is in a lifted
-   definition, and [top] whether it is at the top level of the module, where
-   the names of the definitions it introduces bear the prefix [tempore_].
-   [depth] is the number of blocks of cases around the code emitted inside the
-   body of the current definition. *)
-type context = {
-  names : Names.t;
-  local : VariableSet.t;
-  in_lifted : bool;
-  top : bool;
-  depth : int;
-}
+(* The application of the primitive [p] to [a], by the operators of Python
+   or the functions of the runtime of the same semantics. *)
+let primitive p a =
+  let comparison op f x y =
+    if exact_literal x || exact_literal y then Compare (op, x, y)
+    else call f [ x; y ]
+  in
+  let int e = call "tempore_Int" [ e ] in
+  match (p, a) with
+  | Primitives.CompareEq, Tuple [ x; y ] -> comparison "==" "tempore_eq" x y
+  | Primitives.CompareNe, Tuple [ x; y ] -> comparison "!=" "tempore_ne" x y
+  | Primitives.CompareLt, Tuple [ x; y ] -> comparison "<" "tempore_lt" x y
+  | Primitives.CompareGt, Tuple [ x; y ] -> comparison ">" "tempore_gt" x y
+  | Primitives.CompareLe, Tuple [ x; y ] -> comparison "<=" "tempore_le" x y
+  | Primitives.CompareGe, Tuple [ x; y ] -> comparison ">=" "tempore_ge" x y
+  | (Primitives.NatAdd | Primitives.FloatAdd), Tuple [ x; y ] ->
+      Binary ("+", 9, x, y)
+  | (Primitives.NatMul | Primitives.FloatMul), Tuple [ x; y ] ->
+      Binary ("*", 10, x, y)
+  | Primitives.FloatSub, Tuple [ x; y ] -> Binary ("-", 9, x, y)
+  | Primitives.NatSub, Tuple [ x; y ] ->
+      call "max" [ Atom "0"; Binary ("-", 9, x, y) ]
+  | Primitives.NatDiv, Tuple [ x; y ] -> call "tempore_nat_div" [ x; y ]
+  | Primitives.NatMod, Tuple [ x; y ] -> call "tempore_nat_mod" [ x; y ]
+  | Primitives.FloatDiv, Tuple [ x; y ] -> call "tempore_float_div" [ x; y ]
+  | Primitives.FloatPow, Tuple [ x; y ] -> call "tempore_float_pow" [ x; y ]
+  | Primitives.FloatAtan2, Tuple [ y; x ] ->
+      Call (Attribute (Name "tempore_math", "atan2"), [ y; x ])
+  | Primitives.IntAdd, Tuple [ x; y ] -> int (Binary ("+", 9, x, y))
+  | Primitives.IntMul, Tuple [ x; y ] -> int (Binary ("*", 10, x, y))
+  | Primitives.IntSub, Tuple [ x; y ] -> int (Binary ("-", 9, x, y))
+  | Primitives.IntDiv, Tuple [ x; y ] -> call "tempore_int_div" [ x; y ]
+  | Primitives.IntMod, Tuple [ x; y ] -> call "tempore_int_mod" [ x; y ]
+  | Primitives.FloatNeg, x -> Unary ("-", 11, x)
+  | Primitives.FloatOfNat, x -> call "tempore_float_of_nat" [ x ]
+  | Primitives.NatOfFloat, x -> call "tempore_nat_of_float" [ x ]
+  | Primitives.FloatSqrt, x -> call "tempore_float_sqrt" [ x ]
+  | Primitives.FloatAtan, x ->
+      Call (Attribute (Name "tempore_math", "atan"), [ x ])
+  | Primitives.IntNeg, x -> int (Unary ("-", 11, x))
+  | Primitives.IntOfNat, x -> int x
+  | Primitives.NatOfInt, x -> call "max" [ Atom "0"; call "int" [ x ] ]
+  | Primitives.FloatOfInt, x -> call "tempore_float_of_int" [ x ]
+  | Primitives.IntOfFloat, x -> call "tempore_int_of_float" [ x ]
+  | Primitives.ToString, x -> call "tempore_to_string" [ x ]
+  | _, a -> call (primitive_function p) [ a ]
 
-(* The emission state: the supply of fresh names, which consist of a lowercase
-   prefix and a number and so differ from the identifiers of variables, the
-   definitions lifted to the level of the current function's body, the last
-   first, and the operations the code emitted refers to. *)
-type state = { next : int; lifted : stmt list; operations : Ast.OpNameSet.t }
+let primitive_of_variable x = Primitives.of_name (Ast.Variable.string_of x)
 
-let fresh prefix st =
-  (prefix ^ string_of_int st.next, { st with next = st.next + 1 })
+let primitive_known p =
+  {
+    name = None;
+    params = [ Plain ];
+    param_names = [ "x" ];
+    build = (function [ a ] -> primitive p a | _ -> invalid_arg "primitive");
+    loop = false;
+  }
 
-let lift def st = { st with lifted = def :: st.lifted }
+(* The functions of the standard library compiled inline: the identity, the
+   functions that apply a primitive to their parameters, and the boolean
+   negation, conjunction and disjunction. *)
+let inlined ~bound (e : _ Ast.expression) =
+  let variable p =
+    match (strip_pattern p).it with Ast.PVar x -> Some x | _ -> None
+  in
+  let is x (e : _ Ast.expression) =
+    match (strip_expression e).it with
+    | Ast.Var y -> Ast.Variable.equal x y
+    | _ -> false
+  in
+  let constant b (e : _ Ast.expression) =
+    match (strip_expression e).it with
+    | Ast.Const (Const.Boolean b') -> b = b'
+    | _ -> false
+  in
+  let boolean_case b (p, (c : _ Ast.computation)) =
+    match ((strip_pattern p).it, c.it) with
+    | Ast.PConst (Const.Boolean b'), Ast.Return e when b = b' -> Some e
+    | _ -> None
+  in
+  let by_cases = function
+    | [ c1; c2 ] -> (
+        match
+          ( List.find_map (boolean_case true) [ c1; c2 ],
+            List.find_map (boolean_case false) [ c1; c2 ] )
+        with
+        | Some t, Some f -> Some (t, f)
+        | _ -> None)
+    | _ -> None
+  in
+  let known params param_names build =
+    Some { name = None; params; param_names; build; loop = false }
+  in
+  match (strip_expression e).it with
+  | Ast.Lambda abs | Ast.PureLambda abs -> (
+      let ps, (body : _ Ast.computation) = Ast.curried_layers abs in
+      let vars = List.map variable ps in
+      match (vars, body.it) with
+      | [ Some x ], Ast.Return e when is x e ->
+          known [ Plain ] [ "x" ] (function
+            | [ a ] -> a
+            | _ -> invalid_arg "id")
+      | _, Ast.Apply (f, arg) when List.for_all Option.is_some vars -> (
+          let vars = List.map Option.get vars in
+          match ((strip_expression f).it, (strip_expression arg).it) with
+          | Ast.Var p, _ when not (bound p || List.exists (fun x -> is x f) vars)
+            -> (
+              match primitive_of_variable p with
+              | None -> None
+              | Some prim -> (
+                  let n = List.length vars in
+                  let names = List.map Ast.Variable.string_of vars in
+                  match (strip_expression arg).it with
+                  | Ast.Var _ when n = 1 && is (List.hd vars) arg ->
+                      known [ Plain ] names (function
+                        | [ a ] -> primitive prim a
+                        | _ -> invalid_arg "inlined")
+                  | Ast.Tuple es
+                    when List.length es = n && List.for_all2 is vars es ->
+                      known
+                        (List.map (fun _ -> Plain) vars)
+                        names
+                        (fun args -> primitive prim (Tuple args))
+                  | _ -> None))
+          | _ -> None)
+      | [ Some x ], Ast.Match (s, cases) when is x s -> (
+          match by_cases cases with
+          | Some (t, f) when constant false t && constant true f ->
+              known [ Plain ] [ "x" ] (function
+                | [ a ] -> Unary ("not ", 3, a)
+                | _ -> invalid_arg "not")
+          | _ -> None)
+      | [ Some x; Some y ], Ast.Match (s, cases) when is x s -> (
+          match by_cases cases with
+          | Some (t, f) when is y t && constant false f ->
+              known [ Plain; Plain ] [ "x"; "y" ] (function
+                | [ a; b ] -> Binary ("and", 2, a, b)
+                | _ -> invalid_arg "and")
+          | Some (t, f) when constant true t && is y f ->
+              known [ Plain; Plain ] [ "x"; "y" ] (function
+                | [ a; b ] -> Binary ("or", 1, a, b)
+                | _ -> invalid_arg "or")
+          | _ -> None)
+      | _ -> None)
+  | _ -> None
 
-(* The identifier of the operation [op], recorded as referred to. *)
-let operation op st =
-  ( Names.operation op,
-    { st with operations = Ast.OpNameSet.add op st.operations } )
+(* Values and computations. *)
 
-(* [in_scope st body] is the body of a new function: the statements [body]
-   emits, preceded by the definitions lifted out of them. *)
-let in_scope st body =
-  let st', stmts = body { st with lifted = [] } in
-  ({ st' with lifted = st.lifted }, List.rev st'.lifted @ stmts)
+(* The result of a computation compiled to an expression: the expression of
+   a value, which has no effect, an expression with an effect, a partial
+   application of a known function, or an application of the function
+   compiled as a loop to all its parameters. *)
+type result =
+  | Pure_expr of expr
+  | Effect_expr of expr
+  | Partial_app of known * expr list
+  | Self_call of known * expr list
 
-let variable ctx x =
-  match Names.variable ctx.names x with
-  | Some name -> name
-  | None -> (
-      match Primitives.of_name (Ast.Variable.string_of x) with
-      | Some p -> primitive_function p
-      | None -> invalid_arg ("unbound variable " ^ Ast.Variable.string_of x))
+(* Where the value of a computation goes: returned, discarded, or given to a
+   function that binds it. *)
+type dest = Return | Discard | Assign of (state -> expr -> state * stmt list)
 
-(* The prefix of a fresh name of a definition: [prefix] inside a function,
-   with [tempore_] before it at the top level of the module. *)
-let definition_prefix ctx prefix =
-  if ctx.top then "tempore_" ^ prefix else prefix
+let constant = function
+  | Const.Nat n -> Atom (Z.to_string n)
+  | Const.Int n -> call "tempore_Int" [ Atom (Z.to_string n) ]
+  | Const.String s -> Atom (python_string s)
+  | Const.Boolean b -> Name (if b then "True" else "False")
+  | Const.Float f -> Atom (python_float f)
 
-let bind_local ctx p =
-  if ctx.in_lifted then
-    {
-      ctx with
-      local = VariableSet.union ctx.local (Performers.pattern_variables p);
-    }
-  else ctx
+let duration q =
+  if Z.equal (Grades.Rational.den q) Z.one then
+    Atom (Z.to_string (Grades.Rational.num q))
+  else
+    call "tempore_Fraction"
+      [
+        Atom (Z.to_string (Grades.Rational.num q));
+        Atom (Z.to_string (Grades.Rational.den q));
+      ]
 
-(* The variables of [free] a lifted definition takes as parameters. *)
-let captured ctx free = VariableSet.elements (VariableSet.inter free ctx.local)
+(* The name of the parameter of a function bound by the pattern [p]: the name
+   of its variable, the label of a constructor in lower case with an
+   underscore before each other capital, [_] for a wildcard and [arg]
+   otherwise. *)
+let parameter_base (p : _ Ast.pattern) =
+  match (strip_pattern p).it with
+  | Ast.PVar x -> Names.variable x
+  | Ast.PAs (_, x) -> Names.variable x
+  | Ast.PNonbinding | Ast.PTuple [] -> "_"
+  | Ast.PVariant (l, _) ->
+      let label = Ast.Label.string_of l in
+      let b = Buffer.create (String.length label) in
+      String.iteri
+        (fun i c ->
+          match c with
+          | 'A' .. 'Z' ->
+              if i > 0 then Buffer.add_char b '_';
+              Buffer.add_char b (Char.lowercase_ascii c)
+          | c when Names.is_identifier_char c -> Buffer.add_char b c
+          | _ -> ())
+        label;
+      if Buffer.length b = 0 || not (Names.is_identifier_start (Buffer.nth b 0))
+      then "arg"
+      else Buffer.contents b
+  | _ -> "arg"
 
-let rec strip_pattern (p : _ Ast.pattern) =
-  match p.it with Ast.PAnnotated (p, _) -> strip_pattern p | _ -> p
+(* Whether [p] is a target of a Python assignment: variables, wildcards and
+   tuples of them. *)
+let rec is_target (p : _ Ast.pattern) =
+  match (strip_pattern p).it with
+  | Ast.PVar _ | Ast.PNonbinding -> true
+  | Ast.PTuple ps -> List.for_all is_target ps
+  | _ -> false
 
-let rec strip_expression (e : _ Ast.expression) =
-  match e.it with Ast.Annotated (e, _) -> strip_expression e | _ -> e
+let rec has_variables (p : _ Ast.pattern) =
+  match (strip_pattern p).it with
+  | Ast.PVar _ | Ast.PAs _ -> true
+  | Ast.PTuple ps -> List.exists has_variables ps
+  | Ast.PVariant (_, Some p) | Ast.PSucc (p, _) -> has_variables p
+  | _ -> false
 
-let assign name e = if name = e then [] else [ Line (name ^ " = " ^ e) ]
-
-(* Patterns: a match is a chain of tests of the subject, at the paths of the
-   subterms the pattern constrains, followed by the bindings of its variables.
-   A test of a subterm follows the tests that ensure the subterm exists. *)
-
-let succ_path path k = Printf.sprintf "(%s - %s)" path (Z.to_string k)
-
-let rec tests ctx path (p : _ Ast.pattern) acc =
+(* The names of the variables of [p] in the current scope. *)
+let rec bind_pattern_names ctx st (p : _ Ast.pattern) =
   match p.it with
-  | Ast.PVar _ | Ast.PNonbinding -> acc
-  | Ast.PAnnotated (p, _) | Ast.PAs (p, _) -> tests ctx path p acc
+  | Ast.PVar x ->
+      let n, st = allocate ctx st (Names.variable x) in
+      (bind ctx x (Value (Name n)), st)
+  | Ast.PAs (p, x) ->
+      let n, st = allocate ctx st (Names.variable x) in
+      bind_pattern_names (bind ctx x (Value (Name n))) st p
+  | Ast.PAnnotated (p, _) | Ast.PVariant (_, Some p) | Ast.PSucc (p, _) ->
+      bind_pattern_names ctx st p
   | Ast.PTuple ps ->
       List.fold_left
-        (fun acc (i, p) -> tests ctx (Printf.sprintf "%s[%d]" path i) p acc)
+        (fun (ctx, st) p -> bind_pattern_names ctx st p)
+        (ctx, st) ps
+  | Ast.PVariant (_, None) | Ast.PConst _ | Ast.PNonbinding -> (ctx, st)
+
+let variable_name ctx x =
+  match VariableMap.find_opt x ctx.env with
+  | Some (Value (Name n)) -> n
+  | _ -> invalid_arg "OpentronsEmit.variable_name"
+
+let rec target ctx (p : _ Ast.pattern) =
+  match (strip_pattern p).it with
+  | Ast.PVar x -> variable_name ctx x
+  | Ast.PTuple ps when has_variables p ->
+      "(" ^ String.concat ", " (List.map (target ctx) ps) ^ ")"
+  | _ -> "_"
+
+let top_target ctx (p : _ Ast.pattern) =
+  match (strip_pattern p).it with
+  | Ast.PTuple (_ :: _ :: _ as ps) ->
+      String.concat ", " (List.map (target ctx) ps)
+  | _ -> target ctx p
+
+(* The tests of a match of [p] on the value at [path], in order, a test of a
+   subterm after the tests that ensure it exists. *)
+let rec tests path (p : _ Ast.pattern) acc =
+  match p.it with
+  | Ast.PVar _ | Ast.PNonbinding -> acc
+  | Ast.PAnnotated (p, _) | Ast.PAs (p, _) -> tests path p acc
+  | Ast.PTuple ps ->
+      List.fold_left
+        (fun acc (i, p) -> tests (Subscript (path, i)) p acc)
         acc
         (List.mapi (fun i p -> (i, p)) ps)
   | Ast.PVariant (l, arg) ->
       let acc =
-        Printf.sprintf "type(%s) is %s" path (Names.constructor l) :: acc
+        Compare ("is", call "type" [ path ], Name (Names.constructor l)) :: acc
       in
-      Option.fold ~none:acc ~some:(fun p -> tests ctx (path ^ ".arg") p acc) arg
+      Option.fold ~none:acc
+        ~some:(fun p -> tests (Attribute (path, "arg")) p acc)
+        arg
   | Ast.PConst (Const.Boolean true) -> path :: acc
-  | Ast.PConst (Const.Boolean false) -> ("not " ^ path) :: acc
-  | Ast.PConst (Const.Float f) ->
-      Printf.sprintf "tempore_float_eq(%s, %s)" path (python_float f) :: acc
-  | Ast.PConst c -> Printf.sprintf "%s == %s" path (constant c) :: acc
+  | Ast.PConst (Const.Boolean false) -> Unary ("not ", 3, path) :: acc
+  | Ast.PConst c -> Compare ("==", path, constant c) :: acc
   | Ast.PSucc (p, k) ->
-      tests ctx (succ_path path k) p
-        (Printf.sprintf "%s >= %s" path (Z.to_string k) :: acc)
+      tests
+        (Binary ("-", 9, path, Atom (Z.to_string k)))
+        p
+        (Compare (">=", path, Atom (Z.to_string k)) :: acc)
 
+(* The assignments that bind the variables of [p], whose names are in [ctx],
+   to the parts of the value at [path], as targets and values. *)
 let rec bindings ctx path (p : _ Ast.pattern) acc =
   match p.it with
-  | Ast.PVar x -> assign (variable ctx x) path @ acc
-  | Ast.PAs (p, x) -> bindings ctx path p (assign (variable ctx x) path @ acc)
+  | _ when is_target p && has_variables p -> (top_target ctx p, path) :: acc
+  | Ast.PAs (p, x) -> bindings ctx path p ((variable_name ctx x, path) :: acc)
   | Ast.PAnnotated (p, _) -> bindings ctx path p acc
   | Ast.PTuple ps ->
       List.fold_left
-        (fun acc (i, p) -> bindings ctx (Printf.sprintf "%s[%d]" path i) p acc)
+        (fun acc (i, p) -> bindings ctx (Subscript (path, i)) p acc)
         acc
         (List.mapi (fun i p -> (i, p)) ps)
-  | Ast.PVariant (_, Some p) -> bindings ctx (path ^ ".arg") p acc
-  | Ast.PSucc (p, k) -> bindings ctx (succ_path path k) p acc
-  | Ast.PVariant (_, None) | Ast.PConst _ | Ast.PNonbinding -> acc
+  | Ast.PVariant (_, Some p) -> bindings ctx (Attribute (path, "arg")) p acc
+  | Ast.PSucc (p, k) ->
+      bindings ctx (Binary ("-", 9, path, Atom (Z.to_string k))) p acc
+  | Ast.PVar _ | Ast.PVariant (_, None) | Ast.PConst _ | Ast.PNonbinding -> acc
 
-let pattern_tests ctx path p = List.rev (tests ctx path p [])
-let pattern_bindings ctx path p = List.rev (bindings ctx path p [])
+let assignment (name, e) = Line (name ^ " = " ^ print e)
 
-(* The parameter of a function of parameter pattern [p], and the bindings of
-   the variables of [p]. *)
-let parameter ctx st p =
-  match (strip_pattern p).it with
-  | Ast.PVar x -> (st, variable ctx x, [])
-  | _ ->
-      let a, st = fresh "a" st in
-      (st, a, pattern_bindings ctx a p)
+let rec replace subject by = function
+  | Name n when n = subject -> by
+  | (Name _ | Atom _ | Hole _) as e -> e
+  | Call (f, args) ->
+      Call (replace subject by f, List.map (replace subject by) args)
+  | Tuple es -> Tuple (List.map (replace subject by) es)
+  | Attribute (e, a) -> Attribute (replace subject by e, a)
+  | Subscript (e, i) -> Subscript (replace subject by e, i)
+  | Unary (op, p, e) -> Unary (op, p, replace subject by e)
+  | Lambda (ps, e) -> Lambda (ps, replace subject by e)
+  | Binary (op, p, l, r) ->
+      Binary (op, p, replace subject by l, replace subject by r)
+  | Compare (op, l, r) ->
+      Compare (op, replace subject by l, replace subject by r)
 
-(* The greatest nesting of parentheses of a component of a tuple or a
-   constructor value; the components of a value nested deeper are bound to
-   temporaries. CPython accepts at most 200 nested parentheses. *)
-let max_nesting = 40
+let rec count_name subject = function
+  | Name n -> if n = subject then 1 else 0
+  | Atom _ | Hole _ -> 0
+  | Call (f, args) ->
+      List.fold_left
+        (fun n e -> n + count_name subject e)
+        (count_name subject f) args
+  | Tuple es -> List.fold_left (fun n e -> n + count_name subject e) 0 es
+  | Attribute (e, _) | Subscript (e, _) | Unary (_, _, e) | Lambda (_, e) ->
+      count_name subject e
+  | Binary (_, _, l, r) | Compare (_, l, r) ->
+      count_name subject l + count_name subject r
 
-(* The greatest number of blocks of cases around a statement that is not lifted;
-   the cases of a match nested deeper are lifted. CPython accepts
-   at most 100 levels of indentation. *)
-let max_depth = 40
+let conjunction = function
+  | [] -> Name "True"
+  | t :: ts -> List.fold_left (fun acc t -> Binary ("and", 2, acc, t)) t ts
 
-(* Values: each expression is a Python expression, preceded by the
-   definitions of the functions, handlers and temporaries in it. *)
-let rec expression ctx st e =
-  let st, defs, e, _ = nested_expression ctx st e in
-  (st, defs, e)
+(* The statement of the value [e] of a computation for the destination
+   [dest]. *)
+let finish_value st dest e =
+  match dest with
+  | Return -> (st, [ Line ("return " ^ print e) ])
+  | Discard -> (st, if pure e then [] else [ Line (print e) ])
+  | Assign bind -> bind st e
 
-(* The Python expression of [e] and the nesting of the parentheses of its
-   tuples and constructors. *)
-and nested_expression ctx st (e : _ Ast.expression) =
+let rec value ctx st (e : _ Ast.expression) : state * stmt list * expr =
   match e.it with
-  | Ast.Var x -> (st, [], variable ctx x, 0)
-  | Ast.Const c -> (st, [], constant c, 0)
-  | Ast.Annotated (e, _) -> nested_expression ctx st e
+  | Ast.Var x -> reference ctx st x
+  | Ast.Const c -> (st, [], constant c)
+  | Ast.Annotated (e, _) -> value ctx st e
   | Ast.Tuple es ->
-      let st, defs, es, nesting = components ctx st es in
-      (st, defs, tuple es, nesting + 1)
-  | Ast.Variant (l, arg) ->
-      let st, defs, arg, nesting =
-        match arg with
-        | None -> (st, [], "", 0)
-        | Some e ->
-            let st, defs, args, nesting = components ctx st [ e ] in
-            (st, defs, String.concat "" args, nesting)
-      in
-      (st, defs, Printf.sprintf "%s(%s)" (Names.constructor l) arg, nesting + 1)
-  | Ast.Lambda abs | Ast.PureLambda abs ->
-      let name, st = fresh (definition_prefix ctx "f") st in
-      let st, def = function_definition ctx st name abs in
-      (st, [ def ], name, 0)
+      let st, defs, es = components ctx st es in
+      (st, defs, Tuple es)
+  | Ast.Variant (l, arg) -> (
+      match list_elements e with
+      | Some es ->
+          let st, defs, es = components ctx st es in
+          (st, defs, call "tempore_list" es)
+      | None -> (
+          match (arg, Option.map (fun e -> (strip_expression e).it) arg) with
+          | Some _, Some (Ast.Tuple [ h; t ])
+            when Ast.Label.equal l Ast.cons_label ->
+              let st, defs, es = components ctx st [ h; t ] in
+              (st, defs, call "tempore_cons" es)
+          | None, _ -> (st, [], call (Names.constructor l) [])
+          | Some arg, _ ->
+              let st, defs, es = components ctx st [ arg ] in
+              (st, defs, call (Names.constructor l) es)))
+  | Ast.Lambda abs | Ast.PureLambda abs -> lambda_value ctx st abs
   | Ast.RecLambda (f, _, abs) ->
-      let name = variable ctx f in
-      let st, def = function_definition ctx st name abs in
-      (st, [ def ], name, 0)
+      let name, st = allocate ctx st (Names.variable f) in
+      let st, def, known = known_function ctx st ~name ~self:(Some f) abs in
+      let st, e = eta ctx st known [] in
+      (st, [ def ], e)
   | Ast.Handler (ret, ops) ->
-      let name, st = fresh (definition_prefix ctx "h") st in
-      let st, ret_def = function_definition ctx st name ret in
-      let st, defs, clauses =
-        List.fold_left
-          (fun (st, defs, clauses) (op, abs) ->
-            let clause, st = fresh (definition_prefix ctx "h") st in
-            let st, def = function_definition ctx st clause abs in
-            let op, st = operation op st in
-            (st, def :: defs, (op ^ ": " ^ clause) :: clauses))
-          (st, [ ret_def ], [])
-          (Ast.OpNameMap.bindings ops)
-      in
-      ( st,
-        List.rev defs,
-        Printf.sprintf "tempore_Handler(%s, {%s})" name
-          (String.concat ", " (List.rev clauses)),
-        0 )
+      let name, st = allocate ctx st "handler" in
+      let st, defs = handler_definition ctx st name (ret, ops) in
+      (st, defs, Name name)
 
-(* The components [es] of a value, each nested at most [max_nesting] deep or
-   else bound to a temporary, and the greatest of their nestings. *)
+(* The elements of the list literal [e], if it is one: a chain of [::]
+   ending in [[]]. *)
+and list_elements (e : _ Ast.expression) =
+  match (strip_expression e).it with
+  | Ast.Variant (l, None) when Ast.Label.equal l Ast.nil_label -> Some []
+  | Ast.Variant (l, Some arg) when Ast.Label.equal l Ast.cons_label -> (
+      match (strip_expression arg).it with
+      | Ast.Tuple [ h; t ] -> Option.map (fun es -> h :: es) (list_elements t)
+      | _ -> None)
+  | _ -> None
+
+(* The components of a value, each nested at most [max_nesting] deep or
+   else bound to a variable. *)
 and components ctx st es =
-  let st, defs, es, nesting =
-    List.fold_left
-      (fun (st, defs, es, nesting) e ->
-        let st, defs', e, nesting' = nested_expression ctx st e in
-        if nesting' > max_nesting then
-          let v, st = fresh (definition_prefix ctx "v") st in
-          (st, [ Line (v ^ " = " ^ e) ] :: defs' :: defs, v :: es, nesting)
-        else (st, defs' :: defs, e :: es, max nesting nesting'))
-      (st, [], [], 0) es
-  in
-  (st, List.concat (List.rev defs), List.rev es, nesting)
-
-and expressions ctx st es =
   let st, defs, es =
     List.fold_left
       (fun (st, defs, es) e ->
-        let st, defs', e = expression ctx st e in
-        (st, defs' :: defs, e :: es))
+        let st, defs', e = value ctx st e in
+        if nesting e > max_nesting && not (has_hole e) then
+          let v, st = allocate ctx st "tmp" in
+          (st, [ assignment (v, e) ] :: defs' :: defs, Name v :: es)
+        else (st, defs' :: defs, e :: es))
       (st, [], []) es
   in
   (st, List.concat (List.rev defs), List.rev es)
 
-(* A function, its body a new scope. *)
-and function_definition ctx st name (p, c) =
-  let st, param, binds = parameter ctx st p in
-  let ctx =
-    {
-      ctx with
-      local = VariableSet.empty;
-      in_lifted = false;
-      top = false;
-      depth = 0;
-    }
+(* The value of the variable [x]. *)
+and reference ctx st x =
+  let st =
+    if VariableSet.mem x ctx.globals then
+      { st with references = VariableSet.add x st.references }
+    else st
   in
-  let st, body = in_scope st (fun st -> computation ctx st c) in
-  (st, Block (Printf.sprintf "def %s(%s):" name param, binds @ body))
+  match VariableMap.find_opt x ctx.env with
+  | Some (Value e | Handler_value (e, _)) -> (st, [], e)
+  | Some (Known k) ->
+      let st, e = eta ctx st k [] in
+      (st, [], e)
+  | Some (Pending id) -> (
+      match IntMap.find_opt id st.flushed with
+      | Some n -> (st, [], Name n)
+      | None -> (
+          match entry st id with
+          | Some (Effect _) -> (st, [], Hole id)
+          | Some (Pure e) -> (remove st id, [], e)
+          | Some (Partial (k, args)) ->
+              let st, e = eta ctx (remove st id) k args in
+              (st, [], e)
+          | None ->
+              invalid_arg
+                ("OpentronsEmit.reference: pending variable "
+               ^ Ast.Variable.string_of x)))
+  | None -> (
+      match primitive_of_variable x with
+      | Some p -> (st, [], Name (primitive_function p))
+      | None ->
+          invalid_arg ("OpentronsEmit.reference: " ^ Ast.Variable.string_of x))
 
-(* Computations: each computation is a sequence of statements that returns its
-   effect tree. *)
-and computation ctx st (c : _ Ast.computation) =
-  match c.it with
-  | Ast.Return e ->
-      let st, defs, e = expression ctx st e in
-      (st, defs @ [ Line (Printf.sprintf "return tempore_Ret(%s)" e) ])
-  | Ast.Apply _ ->
-      let st, defs, node = node ctx st c in
-      (st, defs @ [ Line ("return " ^ node) ])
-  | Ast.Do ({ it = Ast.Return e; _ }, (p, c))
-  | Ast.Box (_, e, (p, c))
-  | Ast.Unbox (e, (p, c)) ->
-      let st, binds = let_binding ctx st p e in
-      let st, rest = computation (bind_local ctx p) st c in
-      (st, binds @ rest)
-  | Ast.Do (c1, abs) ->
-      let st, defs, node = node ctx st c1 in
-      let st, k = continuation ctx st abs in
-      (st, defs @ [ Line (Printf.sprintf "return tempore_Bind(%s, %s)" node k) ])
-  | Ast.Match (e, cases) -> match_cases ctx st e cases
-  | Ast.Delay (q, c) ->
-      let st, defs, node = node ctx st c in
-      ( st,
-        defs
-        @ [
-            Line
-              (Printf.sprintf "return tempore_Delay(%s, %s)" (fraction q) node);
-          ] )
-  | Ast.Perform (op, e, abs) ->
-      let st, defs, e = expression ctx st e in
-      let st, k = continuation ctx st abs in
-      let op, st = operation op st in
-      ( st,
-        defs
-        @ [ Line (Printf.sprintf "return tempore_Perform(%s, %s, %s)" op e k) ]
-      )
-  | Ast.Handle (c, h) ->
-      let st, defs, node = node ctx st c in
-      let st, defs', h = expression ctx st h in
-      ( st,
-        defs @ defs'
-        @ [ Line (Printf.sprintf "return tempore_Handle(%s, %s)" node h) ] )
-
-(* The binding of the value of [e] to the pattern [p]. A function bound to a
-   variable is defined under the variable's name, a recursive one under its own name. *)
-and let_binding ctx st p e =
-  match ((strip_pattern p).it, (strip_expression e).it) with
-  | Ast.PVar x, (Ast.Lambda abs | Ast.PureLambda abs) ->
-      let st, def = function_definition ctx st (variable ctx x) abs in
-      (st, [ def ])
-  | Ast.PVar x, Ast.RecLambda (f, _, abs) ->
-      let st, def = function_definition ctx st (variable ctx f) abs in
-      (st, def :: assign (variable ctx x) (variable ctx f))
-  | Ast.PVar x, _ ->
-      let st, defs, e = expression ctx st e in
-      (st, defs @ assign (variable ctx x) e)
-  | _ ->
-      let st, defs, path = subject ctx st e in
-      (st, defs @ pattern_bindings ctx path p)
-
-(* The subject [e] of a match, named unless it is a variable. *)
-and subject ctx st e =
-  let st, defs, e' = expression ctx st e in
-  match (strip_expression e).it with
-  | Ast.Var _ -> (st, defs, e')
-  | _ ->
-      let s, st = fresh "s" st in
-      (st, defs @ [ Line (s ^ " = " ^ e') ], s)
-
-(* The cases of a match, each in a block; in a match nested in [max_depth]
-   cases or more, the computation of each case is lifted. *)
-and match_cases ctx st e cases =
-  let st, defs, path = subject ctx st e in
-  let case_ctx = { ctx with depth = ctx.depth + 1 } in
-  let st, branches =
-    List.fold_left
-      (fun (st, branches) (p, c) ->
-        let st, body =
-          if case_ctx.depth > max_depth then
-            let st, defs, node = node (bind_local case_ctx p) st c in
-            (st, defs @ [ Line ("return " ^ node) ])
-          else computation (bind_local case_ctx p) st c
-        in
-        ( st,
-          (pattern_tests ctx path p, pattern_bindings ctx path p @ body)
-          :: branches ))
-      (st, []) cases
+(* The known function [k] applied to [args], fewer than its parameters, as a
+   function of its remaining parameters, each of one parameter. *)
+and eta ctx st k args =
+  let remaining = List.filteri (fun i _ -> i >= List.length args) k.params in
+  let remaining_names =
+    List.filteri (fun i _ -> i >= List.length args) k.param_names
   in
-  let rec chain first = function
-    | [] -> [ Line "return tempore_match_failure()" ]
-    | ([], body) :: _ -> if first then body else [ Block ("else:", body) ]
-    | (tests, body) :: branches ->
-        Block
-          ( Printf.sprintf "%s %s:"
-              (if first then "if" else "elif")
-              (String.concat " and " tests),
-            body )
-        :: chain false branches
-  in
-  (st, defs @ chain true (List.rev branches))
-
-(* The effect tree of [c] as a Python expression, preceded by the definitions
-   of the functions and handlers in it: a [return] and an application
-   directly, any other computation by a call of a lifted definition. *)
-and node ctx st (c : _ Ast.computation) =
-  match c.it with
-  | Ast.Return e ->
-      let st, defs, e = expression ctx st e in
-      (st, defs, Printf.sprintf "tempore_Ret(%s)" e)
-  | Ast.Apply (e1, e2) ->
-      let st, defs, es = expressions ctx st [ e1; e2 ] in
-      (st, defs, Printf.sprintf "tempore_App(%s)" (String.concat ", " es))
+  match (k.name, k.params, args) with
+  | Some n, [ Plain ], [] -> (st, Name n)
   | _ ->
-      let name, st = fresh "c" st in
-      let params = captured ctx (Performers.free_in_computation c) in
-      let ctx' =
-        {
-          ctx with
-          local = VariableSet.of_list params;
-          in_lifted = true;
-          depth = 0;
-        }
+      let st, params =
+        List.fold_left2
+          (fun (st, params) kind base ->
+            match kind with
+            | Unit -> (st, "_" :: params)
+            | Plain ->
+                let n, st = allocate ctx st base in
+                (st, n :: params))
+          (st, []) remaining remaining_names
       in
-      let st, body = computation ctx' st c in
-      let args = String.concat ", " (List.map (variable ctx) params) in
-      ( lift (Block (Printf.sprintf "def %s(%s):" name args, body)) st,
-        [],
-        Printf.sprintf "%s(%s)" name args )
+      let params = List.rev params in
+      let arguments =
+        List.map2
+          (fun kind n -> match kind with Unit -> Tuple [] | Plain -> Name n)
+          remaining params
+      in
+      let body = k.build (args @ arguments) in
+      ( { st with closures = st.closures || not ctx.top },
+        List.fold_right (fun p body -> Lambda ([ p ], body)) params body )
 
-(* The continuation [(p, c)] as a Python function, lifted. *)
-and continuation ctx st (p, c) =
-  let name, st = fresh "k" st in
-  let params = captured ctx (Performers.free_in_abstraction (p, c)) in
-  let st, param, binds = parameter ctx st p in
-  let ctx' =
+(* The application of [e1] to [e2]. *)
+and apply ctx st e1 e2 : state * stmt list * result =
+  let extend st k args a =
+    let args = args @ [ a ] in
+    if List.length args < List.length k.params then (st, Partial_app (k, args))
+    else if k.loop && ctx.loop then (st, Self_call (k, args))
+    else (st, Effect_expr (k.build args))
+  in
+  let head = strip_expression e1 in
+  match head.it with
+  | Ast.Var x -> (
+      let known =
+        match VariableMap.find_opt x ctx.env with
+        | Some (Known k) -> Some (k, [], st)
+        | Some (Pending id) when not (IntMap.mem id st.flushed) -> (
+            match entry st id with
+            | Some (Partial (k, args)) -> Some (k, args, remove st id)
+            | _ -> None)
+        | None ->
+            Option.map
+              (fun p -> (primitive_known p, [], st))
+              (primitive_of_variable x)
+        | Some (Value _ | Handler_value _ | Pending _) -> None
+      in
+      match known with
+      | Some (k, args, st) ->
+          let st =
+            if VariableSet.mem x ctx.globals then
+              { st with references = VariableSet.add x st.references }
+            else st
+          in
+          let st, defs, a = value ctx st e2 in
+          let st, r = extend st k args a in
+          (st, defs, r)
+      | None ->
+          let st, defs1, f = value ctx st e1 in
+          let st, defs2, a = value ctx st e2 in
+          (st, defs1 @ defs2, Effect_expr (Call (f, [ a ]))))
+  | _ ->
+      let st, defs1, f = value ctx st e1 in
+      let st, defs2, a = value ctx st e2 in
+      (st, defs1 @ defs2, Effect_expr (Call (f, [ a ])))
+
+and result_expr ctx st = function
+  | Pure_expr e | Effect_expr e -> (st, e)
+  | Partial_app (k, args) -> eta ctx st k args
+  | Self_call (k, args) -> (st, k.build args)
+
+(* The computation [c] as a Python expression, preceded by definitions, if
+   it is one: a value, an application, an operation call, a delay, a box or
+   an unbox that binds a variable to a value used at most once, and a [do]
+   whose variable, introduced by the desugarer, is used once. The
+   computations the expression evaluates later than they occur are
+   pending. *)
+and comp_expr ctx st (c : _ Ast.computation) =
+  match c.it with
+  | Ast.Return e ->
+      let st, defs, e = value ctx st e in
+      Some (st, defs, Pure_expr e)
+  | Ast.Apply (e1, e2) -> (
+      match (strip_expression e1).it with
+      | Ast.Lambda abs | Ast.PureLambda abs ->
+          comp_expr ctx st
+            (Ast.located c.at (Ast.Do (Ast.located c.at (Ast.Return e2), abs)))
+      | _ -> Some (apply ctx st e1 e2))
+  | Ast.Perform (op, e, (p, { it = Ast.Return r; _ }))
+    when match (bound_variable p, (strip_expression r).it) with
+         | Some x, Ast.Var y -> Ast.Variable.equal x y
+         | _ -> false ->
+      let st, defs, a = value ctx st e in
+      let name, st = operation op st in
+      let args = match a with Tuple [] -> [] | a -> [ a ] in
+      Some (st, defs, Effect_expr (call name args))
+  | Ast.Delay (q, { it = Ast.Return e; _ })
+    when match (strip_expression e).it with Ast.Tuple [] -> true | _ -> false ->
+      Some (st, [], Effect_expr (call "tempore_delay" [ duration q ]))
+  | Ast.Do (c1, (p, c2)) -> (
+      match single_use_synthetic p c2 with
+      | None -> None
+      | Some t -> (
+          match comp_expr ctx st c1 with
+          | None -> None
+          | Some (st, defs1, r) -> (
+              let st, b = pend st r in
+              match comp_expr (bind ctx t b) st c2 with
+              | None -> None
+              | Some (st, defs2, r) -> Some (st, defs1 @ defs2, r))))
+  | Ast.Box (_, e, (p, { it = Ast.Return r; _ }))
+  | Ast.Unbox (e, (p, { it = Ast.Return r; _ }))
+    when match (bound_variable p, (strip_expression r).it) with
+         | Some x, Ast.Var y -> Ast.Variable.equal x y
+         | _ -> false ->
+      let st, defs, e = value ctx st e in
+      Some (st, defs, Pure_expr e)
+  | Ast.Box (_, e, (p, c')) | Ast.Unbox (e, (p, c')) -> (
+      match bound_variable p with
+      | Some x ->
+          let st, defs, e = value ctx st e in
+          if has_hole e then None
+          else if pure e && (occurrences x c' <= 1 || nesting e = 0) then
+            Option.map
+              (fun (st, defs', r) -> (st, defs @ defs', r))
+              (comp_expr (bind ctx x (Value e)) st c')
+          else None
+      | None -> None)
+  | Ast.Match _ | Ast.Delay _ | Ast.Perform _ | Ast.Handle _ -> None
+
+(* The binding of a variable to the result [r] of a computation, pending. *)
+and pend st r =
+  match r with
+  | Pure_expr e when not (has_hole e) -> push st (Pure e)
+  | Pure_expr e | Effect_expr e -> push st (Effect e)
+  | Partial_app (k, args) -> push st (Partial (k, args))
+  | Self_call (k, args) -> push st (Effect (k.build args))
+
+(* The statements of [c], its value going to [dest]. *)
+and stmts ctx st dest (c : _ Ast.computation) : state * stmt list =
+  match (dest, c.it) with
+  | Return, Ast.Delay (q, { it = Ast.Return e; _ })
+    when match (strip_expression e).it with Ast.Tuple [] -> true | _ -> false ->
+      let st, flush, _ = settle ctx st [] in
+      ( st,
+        flush
+        @ [
+            Line (print (call "tempore_delay" [ duration q ])); Line "return ()";
+          ] )
+  | _ -> (
+      match comp_expr ctx st c with
+      | Some (st, defs, r) ->
+          let st, out = finish ctx st dest r in
+          (st, defs @ out)
+      | None -> structural ctx st dest c)
+
+(* The statements of the result [r] for [dest]. *)
+and finish ctx st dest r =
+  match (dest, r) with
+  | Return, Self_call (k, args) when ctx.loop -> (
+      let args = List.filteri (fun i _ -> List.nth k.params i = Plain) args in
+      let st, flush, args = settle ctx st args in
+      let changed =
+        List.filter
+          (fun (p, a) -> match a with Name n -> n <> p | _ -> true)
+          (List.combine ctx.loop_params args)
+      in
+      let st = { st with looped = true } in
+      ( st,
+        flush
+        @
+        match changed with
+        | [] -> []
+        | _ ->
+            [
+              Line
+                (String.concat ", " (List.map fst changed)
+                ^ " = "
+                ^ String.concat ", " (List.map (fun (_, a) -> print a) changed)
+                );
+            ] ))
+  | _ ->
+      let st, e = result_expr ctx st r in
+      let st, flush, es = settle ctx st [ e ] in
+      let st, out = finish_value st dest (List.hd es) in
+      (st, flush @ out)
+
+and structural ctx st dest (c : _ Ast.computation) =
+  match c.it with
+  | Ast.Do (c1, (p, c2)) -> (
+      let let_bound =
+        match (c1.it, bound_variable p) with
+        | Ast.Return e, Some x -> (
+            match (strip_expression e).it with
+            | Ast.Lambda _ | Ast.PureLambda _ | Ast.RecLambda _ | Ast.Handler _
+              ->
+                Some (x, e)
+            | _ -> None)
+        | _ -> None
+      in
+      match (single_use_synthetic p c2, let_bound) with
+      | Some t, _ when Option.is_some (comp_expr ctx st c1) ->
+          let st, defs1, r = Option.get (comp_expr ctx st c1) in
+          let st, b = pend st r in
+          let st, rest = stmts (bind ctx t b) st dest c2 in
+          (st, defs1 @ rest)
+      | _, Some (x, e) ->
+          let ctx, st, defs = definition ctx st x e in
+          let st, rest = stmts ctx st dest c2 in
+          (st, defs @ rest)
+      | _ when binds_nothing p ->
+          let st, s1 = stmts ctx st Discard c1 in
+          let st, s2 = stmts ctx st dest c2 in
+          (st, s1 @ s2)
+      | _ ->
+          let ctx', st = bind_pattern_names ctx st p in
+          let bind st e = bind_value ctx' st p e in
+          let st, s1 = stmts ctx st (Assign bind) c1 in
+          let st, s2 = stmts ctx' st dest c2 in
+          (st, s1 @ s2))
+  | Ast.Match (e, cases) -> match_stmts ctx st dest e cases
+  | Ast.Delay (q, c') ->
+      let st, flush, _ = settle ctx st [] in
+      let st, rest = stmts ctx st dest c' in
+      (st, flush @ (Line (print (call "tempore_delay" [ duration q ])) :: rest))
+  | Ast.Box (_, e, (p, c')) | Ast.Unbox (e, (p, c')) -> (
+      let st, defs, v = value ctx st e in
+      let st, flush, vs = settle ctx st [ v ] in
+      let v = List.hd vs in
+      match bound_variable p with
+      | Some x when nesting v = 0 && pure v ->
+          let st, rest = stmts (bind ctx x (Value v)) st dest c' in
+          (st, defs @ flush @ rest)
+      | _ ->
+          let ctx', st = bind_pattern_names ctx st p in
+          let st, binds = bind_value ctx' st p v in
+          let st, rest = stmts ctx' st dest c' in
+          (st, defs @ flush @ binds @ rest))
+  | Ast.Perform (op, e, abs) ->
+      let x = Ast.Variable.fresh_synthetic "op_var" in
+      let identity =
+        ( Ast.located c.at (Ast.PVar x),
+          Ast.located c.at (Ast.Return (Ast.located c.at (Ast.Var x))) )
+      in
+      stmts ctx st dest
+        (Ast.located c.at
+           (Ast.Do (Ast.located c.at (Ast.Perform (op, e, identity)), abs)))
+  | Ast.Handle (c', h) -> handle_stmts ctx st dest c' h
+  | Ast.Apply (e1, e2) -> (
+      match (strip_expression e1).it with
+      | Ast.Lambda abs | Ast.PureLambda abs ->
+          stmts ctx st dest
+            (Ast.located c.at (Ast.Do (Ast.located c.at (Ast.Return e2), abs)))
+      | _ -> invalid_arg "OpentronsEmit.structural")
+  | Ast.Return _ -> invalid_arg "OpentronsEmit.structural"
+
+(* The binding of the variables of the pattern [p], whose names are in
+   [ctx], to the value [e]. *)
+and bind_value ctx st p e =
+  if not (has_variables p) then (st, if pure e then [] else [ Line (print e) ])
+  else if is_target p then
+    let t = top_target ctx p in
+    (st, if e = Name t then [] else [ Line (t ^ " = " ^ print e) ])
+  else
+    let st, path, pre =
+      match e with
+      | Name _ -> (st, e, [])
+      | _ ->
+          let v, st = allocate ctx st (parameter_base p) in
+          (st, Name v, [ assignment (v, e) ])
+    in
+    (st, pre @ List.map assignment (List.rev (bindings ctx path p [])))
+
+(* A function or handler bound to the variable [x]. *)
+and definition ctx st x (e : _ Ast.expression) =
+  match (strip_expression e).it with
+  | Ast.Handler (ret, ops) ->
+      let name, st = allocate ctx st (Names.variable x) in
+      let st, defs = handler_definition ctx st name (ret, ops) in
+      (bind ctx x (Handler_value (Name name, identity_return ret)), st, defs)
+  | Ast.RecLambda (f, _, abs) ->
+      let name, st = allocate ctx st (Names.variable x) in
+      let st, def, known = known_function ctx st ~name ~self:(Some f) abs in
+      (bind (bind ctx f (Known known)) x (Known known), st, [ def ])
+  | Ast.Lambda abs | Ast.PureLambda abs ->
+      let name, st = allocate ctx st (Names.variable x) in
+      let st, def, known = known_function ctx st ~name ~self:None abs in
+      (bind ctx x (Known known), st, [ def ])
+  | _ -> invalid_arg "OpentronsEmit.definition"
+
+(* The parameters of a function bound by the patterns [ps]: the parameters
+   of the Python function, the bindings of the variables of patterns other
+   than variables, and the kinds of the parameters. A unit parameter is left
+   out if [known], and is [_] otherwise. *)
+and parameters ctx st ~known ps =
+  List.fold_left
+    (fun (ctx, st, names, binds, kinds) p ->
+      if known && is_unit_pattern p then
+        (ctx, st, names, binds, kinds @ [ Unit ])
+      else
+        match (strip_pattern p).it with
+        | Ast.PVar x ->
+            let n, st = allocate ctx st (Names.variable x) in
+            ( bind ctx x (Value (Name n)),
+              st,
+              names @ [ n ],
+              binds,
+              kinds @ [ Plain ] )
+        | _ ->
+            let n, st = allocate ctx st (parameter_base p) in
+            let ctx, st = bind_pattern_names ctx st p in
+            let st, b = bind_value ctx st p (Name n) in
+            (ctx, st, names @ [ n ], binds @ b, kinds @ [ Plain ]))
+    (ctx, st, [], [], []) ps
+
+(* The definition [def name(...)] of the function [abs], called as a known
+   function, recursive under [self] if given, its self tail calls compiled
+   to iterations of a loop if it has a parameter and creates no function. *)
+and known_function ctx st ~name ~self abs =
+  let ps, body = Ast.curried_layers abs in
+  let free =
+    VariableSet.union
+      (Performers.free_in_abstraction abs)
+      (Option.fold ~none:VariableSet.empty ~some:VariableSet.singleton self)
+  in
+  let kinds =
+    List.map (fun p -> if is_unit_pattern p then Unit else Plain) ps
+  in
+  let param_names = List.map parameter_base ps in
+  let drop args = List.filteri (fun i _ -> List.nth kinds i = Plain) args in
+  let known =
     {
-      ctx with
-      local =
-        VariableSet.union
-          (VariableSet.of_list params)
-          (Performers.pattern_variables p);
-      in_lifted = true;
-      depth = 0;
+      name = Some name;
+      params = kinds;
+      param_names;
+      build = (fun args -> call name (drop args));
+      loop = false;
     }
   in
-  let st, body = computation ctx' st c in
-  let params = List.map (variable ctx) params in
-  ( lift
-      (Block
-         ( Printf.sprintf "def %s(%s):" name
-             (String.concat ", " (params @ [ param ])),
-           binds @ body ))
-      st,
-    match params with
-    | [] -> name
+  let outer = st in
+  let ctx', st = enter ctx st free in
+  let st = { st with scope = StringSet.add name st.scope } in
+  let ctx', st, names, binds, _ = parameters ctx' st ~known:true ps in
+  let compile ~loop =
+    let ctx' =
+      match self with
+      | Some f -> bind ctx' f (Known { known with loop })
+      | None -> ctx'
+    in
+    let ctx' = { ctx' with loop; loop_params = names } in
+    let st = { st with closures = false; looped = false } in
+    stmts ctx' st Return body
+  in
+  let header = Printf.sprintf "def %s(%s):" name (String.concat ", " names) in
+  let st', body' =
+    match self with
+    | Some _ when names <> [] ->
+        let st', body' = compile ~loop:true in
+        if st'.looped && not st'.closures then
+          (st', [ Block ("while True:", binds @ body') ])
+        else
+          let st', body' = compile ~loop:false in
+          (st', binds @ body')
     | _ ->
-        Printf.sprintf "tempore_partial(%s, %s)" name
-          (String.concat ", " params) )
+        let st', body' = compile ~loop:false in
+        (st', binds @ body')
+  in
+  let st' =
+    {
+      (leave ~outer st') with
+      closures = outer.closures || not ctx.top;
+      looped = outer.looped;
+    }
+  in
+  (st', Block (header, body'), known)
+
+(* A function of one parameter called by unknown callers: a lambda if its
+   parameter is a variable or a wildcard and its body an expression without
+   definitions, and otherwise a definition [def function(...)]. *)
+and lambda_value ctx st ((p, body) as abs : _ Ast.abstraction) =
+  let outer = st in
+  let free = Performers.free_in_abstraction abs in
+  let as_lambda () =
+    let ctx', st = enter ctx st free in
+    let param, ctx', st =
+      match (strip_pattern p).it with
+      | Ast.PVar x ->
+          let n, st = allocate ctx' st (Names.variable x) in
+          (Some n, bind ctx' x (Value (Name n)), st)
+      | Ast.PNonbinding | Ast.PTuple [] -> (Some "_", ctx', st)
+      | _ -> (None, ctx', st)
+    in
+    match param with
+    | None -> None
+    | Some param -> (
+        match comp_expr ctx' st body with
+        | Some (st, [], r) ->
+            let st, e = result_expr ctx' st r in
+            let order = List.rev (holes st false [] e) in
+            let effects =
+              List.filter_map
+                (function id, Effect _ -> Some id | _ -> None)
+                st.pending
+            in
+            if
+              List.for_all (fun (_, d) -> not d) order
+              && List.map fst order = effects
+            then Some (st, Lambda ([ param ], substitute st e))
+            else None
+        | _ -> None)
+  in
+  match as_lambda () with
+  | Some (st, e) ->
+      ( { (leave ~outer st) with closures = outer.closures || not ctx.top },
+        [],
+        e )
+  | None ->
+      let name, st = allocate ctx st "function" in
+      let st, def = unknown_function ctx st ~name abs in
+      (st, [ def ], Name name)
+
+(* The definition [def name(...)] of the function [abs] of one parameter,
+   called by unknown callers. *)
+and unknown_function ctx st ~name ((p, body) as abs : _ Ast.abstraction) =
+  let outer = st in
+  let ctx', st = enter ctx st (Performers.free_in_abstraction abs) in
+  let ctx', st, names, binds, _ = parameters ctx' st ~known:false [ p ] in
+  let st, body = stmts ctx' st Return body in
+  ( { (leave ~outer st) with closures = outer.closures || not ctx.top },
+    Block
+      ( Printf.sprintf "def %s(%s):" name (String.concat ", " names),
+        binds @ body ) )
+
+(* The definitions of the handler [(ret, ops)] bound to [name]: a function
+   for each operation case, from the argument of the operation to the value
+   its continuation is resumed with, the return case if it does not return
+   its input, and the handler. *)
+and handler_definition ctx st name ((ret, ops) : _ Ast.abstraction * _) =
+  let st, defs, cases =
+    List.fold_left
+      (fun (st, defs, cases) (op, (p, body)) ->
+        let argument, k =
+          match TailResumptive.case_patterns p with
+          | Some (argument, k) -> (argument, k)
+          | None -> invalid_arg "operation case without a continuation"
+        in
+        let k =
+          match TailResumptive.continuation_variable k with
+          | Some k -> k
+          | None ->
+              Utils.Error.compilation ~loc:k.at
+                "The Opentrons backend does not support patterns of \
+                 continuations other than variables"
+        in
+        let body =
+          try
+            TailResumptive.resumed ~op ~k
+              (TailResumptive.continuation_set k)
+              body
+          with TailResumptive.Not_tail_resumptive failure ->
+            TailResumptive.reject failure
+        in
+        let case, st =
+          allocate ctx st (name ^ "_" ^ Names.symbol (Ast.OpName.string_of op))
+        in
+        let st, def = unknown_function ctx st ~name:case (argument, body) in
+        let op, st = operation op st in
+        (st, defs @ [ def ], cases @ [ Line (op ^ ": " ^ case ^ ",") ]))
+      (st, [], [])
+      (Ast.OpNameMap.bindings ops)
+  in
+  let st, defs, closing =
+    if identity_return ret then (st, defs, "})")
+    else
+      let r, st = allocate ctx st (name ^ "_return") in
+      let st, def = unknown_function ctx st ~name:r ret in
+      (st, defs @ [ def ], "}, " ^ r ^ ")")
+  in
+  (st, defs @ [ Bracket (name ^ " = tempore_Handler({", cases, closing) ])
+
+(* The statements of a match. The subject is named unless the tests and
+   bindings of the cases use it at most once; the last case is not tested,
+   the match being exhaustive. *)
+and match_stmts ctx st dest e cases =
+  let st, defs, s = value ctx st e in
+  match cases with
+  | [] ->
+      let st, flush, _ = settle ctx st [ s ] in
+      let st, out = finish_value st dest (call "tempore_match_failure" []) in
+      (st, defs @ flush @ out)
+  | _ ->
+      let subject = "\000" in
+      (* each case with the names of its variables, its tests and bindings;
+         the cases after the first that has no test are left out *)
+      let prepare st cases =
+        let n = List.length cases in
+        let st, prepared =
+          List.fold_left
+            (fun (st, acc) (i, (p, c)) ->
+              let scope = st.scope in
+              let ctx', st' = bind_pattern_names ctx st p in
+              let ts =
+                if i = n - 1 then [] else List.rev (tests (Name subject) p [])
+              in
+              let bs = List.rev (bindings ctx' (Name subject) p []) in
+              ({ st' with scope }, (ctx', st'.scope, ts, bs, c) :: acc))
+            (st, [])
+            (List.mapi (fun i c -> (i, c)) cases)
+        in
+        (st, List.rev prepared)
+      in
+      let cases =
+        let _, prepared = prepare st cases in
+        let rec upto = function
+          | [] -> []
+          | ((_, _, [], _, _), case) :: _ -> [ case ]
+          | (_, case) :: rest -> case :: upto rest
+        in
+        upto (List.combine prepared cases)
+      in
+      let n = List.length cases in
+      let uses =
+        let _, prepared = prepare st cases in
+        List.fold_left
+          (fun acc (_, _, ts, bs, _) ->
+            List.fold_left (fun acc t -> acc + count_name subject t) acc ts
+            + List.fold_left
+                (fun acc (_, b) -> acc + count_name subject b)
+                acc bs)
+          0 prepared
+      in
+      let st, flush, ss = settle ctx st [ s ] in
+      let s = List.hd ss in
+      let st, pre, s =
+        match s with
+        | Name _ | Atom _ -> (st, [], s)
+        | _ when uses = 0 -> (st, (if pure s then [] else [ Line (print s) ]), s)
+        | _ when uses = 1 -> (st, [], s)
+        | _ ->
+            let v, st = allocate ctx st "tmp" in
+            (st, [ assignment (v, s) ], Name v)
+      in
+      let st, prepared = prepare st cases in
+      let scope0 = st.scope in
+      let st, branches, scope =
+        List.fold_left
+          (fun (st, branches, scope) (i, (ctx', case_scope, ts, bs, c)) ->
+            let st = { st with scope = StringSet.union scope0 case_scope } in
+            let last = i = n - 1 in
+            let binds =
+              List.map (fun (t, b) -> assignment (t, replace subject s b)) bs
+            in
+            let ctx' =
+              {
+                ctx' with
+                depth =
+                  (if last && binds = [] then ctx.depth else ctx.depth + 1);
+              }
+            in
+            let st, body = branch ctx' st dest c in
+            ( st,
+              (List.map (replace subject s) ts, binds @ body) :: branches,
+              StringSet.union scope st.scope ))
+          (st, [], scope0)
+          (List.mapi (fun i c -> (i, c)) prepared)
+      in
+      let st = { st with scope } in
+      let branches = List.rev branches in
+      let code =
+        match branches with
+        | [ (_, body) ] -> body
+        | _ ->
+            let tested, last =
+              ( List.filteri (fun i _ -> i < n - 1) branches,
+                List.nth branches (n - 1) )
+            in
+            [
+              If
+                ( List.map (fun (ts, body) -> (conjunction ts, body)) tested,
+                  snd last );
+            ]
+      in
+      (st, defs @ flush @ pre @ code)
+
+(* The statements of the body [c] of a case or of a handled computation,
+   compiled to a local function if it is nested [max_depth] blocks deep. *)
+and branch ctx st dest c =
+  if ctx.depth <= max_depth then stmts ctx st dest c
+  else
+    let name, st = allocate ctx st "branch" in
+    let outer = st in
+    let ctx', st = enter ctx st (Performers.free_in_computation c) in
+    let st, body = stmts ctx' st Return c in
+    let st = { (leave ~outer st) with closures = true } in
+    let st, out = finish ctx st dest (Effect_expr (call name [])) in
+    (st, Block (Printf.sprintf "def %s():" name, body) :: out)
+
+(* The statements of [handle c with h]: [c] in a [with] block that installs
+   the handler, its value given to the return case of the handler unless it
+   is known to return its input. *)
+and handle_stmts ctx st dest c h =
+  let identity =
+    match (strip_expression h).it with
+    | Ast.Var x -> (
+        match VariableMap.find_opt x ctx.env with
+        | Some (Handler_value (_, identity)) -> identity
+        | _ -> false)
+    | Ast.Handler (ret, _) -> identity_return ret
+    | _ -> false
+  in
+  let st, defs, he = value ctx st h in
+  let st, flush, hs = settle ctx st [ he ] in
+  let he = List.hd hs in
+  let inner = { ctx with loop = false; depth = ctx.depth + 1 } in
+  if identity then
+    let st, body = branch inner st dest c in
+    ( st,
+      defs @ flush
+      @ [ Block ("with tempore_handling(" ^ print he ^ "):", body) ] )
+  else
+    let st, pre, he =
+      match he with
+      | Name _ -> (st, [], he)
+      | _ ->
+          let v, st = allocate ctx st "handler" in
+          (st, [ assignment (v, he) ], Name v)
+    in
+    let r, st = allocate ctx st "result" in
+    let st, body =
+      branch inner st (Assign (fun st e -> (st, [ assignment (r, e) ]))) c
+    in
+    let st, out =
+      finish_value st dest (Call (Attribute (he, "ret"), [ Name r ]))
+    in
+    ( st,
+      defs @ flush @ pre
+      @ (Block ("with tempore_handling(" ^ print he ^ "):", body) :: out) )
 
 (* The bounds of the running time of an operation as a runtime [Bounds]
    value, an infinite upper end as [None]. *)
@@ -514,77 +1591,156 @@ let constraining = function
   | Grades.Grade.Closed q, Grades.Grade.Unbounded -> Grades.Rational.sign q <> 0
   | _ -> true
 
-let dictionary_display entries =
-  "{"
-  ^ String.concat ", "
-      (List.map (fun (key, value) -> key ^ ": " ^ value) entries)
-  ^ "}"
+(* A top-level command compiled: its statements, the top-level definitions
+   it defines and those it refers to, and whether it is a run or a default
+   implementation, which is always kept. *)
+type item = {
+  code : stmt list;
+  defines : VariableSet.t;
+  refers : VariableSet.t;
+  root : bool;
+}
 
-let dictionary entries =
-  dictionary_display
-    (List.map (fun (key, value) -> (python_string key, value)) entries)
-
-(* The emission of the commands: the statements, the last first, the [tempore_Run]
-   values of the [run] commands, the last first, and the default
-   implementations declared so far, each by the identifier of its operation. *)
+(* The emission of the commands: the items, the last first, the runs, each
+   the name of its function and its default implementations, the last first,
+   and the default implementations declared so far, by operation. *)
 type commands = {
-  stmts : stmt list;
-  runs : string list;
+  items : item list;
+  runs : (string * (string * string) list) list;
   defaults : string Ast.OpNameMap.t;
 }
 
-let command ctx (st, acc) (cmd : _ Ast.command) =
+let command (ctx, st, acc) (cmd : _ Ast.command) =
+  let st = { st with references = VariableSet.empty } in
+  let item ?(root = false) ?(defines = VariableSet.empty) st code =
+    { code; defines; refers = st.references; root }
+  in
   match cmd.it with
-  | Ast.TyDef _ | Ast.OpSig _ -> (st, acc)
-  | Ast.TopLet (x, e) ->
-      let st, binds = let_binding ctx st (Ast.located cmd.at (Ast.PVar x)) e in
-      (st, { acc with stmts = List.rev_append binds acc.stmts })
+  | Ast.TyDef _ | Ast.OpSig _ -> (ctx, st, acc)
+  | Ast.TopLet (x, e) -> (
+      let ctx = { ctx with globals = VariableSet.add x ctx.globals } in
+      match
+        ( inlined ~bound:(fun y -> VariableMap.mem y ctx.env) e,
+          (strip_expression e).it )
+      with
+      | Some k, _ -> (bind ctx x (Known k), st, acc)
+      | None, (Ast.Lambda _ | Ast.PureLambda _ | Ast.RecLambda _ | Ast.Handler _)
+        ->
+          let ctx, st, defs = definition ctx st x e in
+          let ctx =
+            match (strip_expression e).it with
+            | Ast.RecLambda (f, _, _) ->
+                { ctx with globals = VariableSet.add f ctx.globals }
+            | _ -> ctx
+          in
+          ( ctx,
+            st,
+            {
+              acc with
+              items =
+                item ~defines:(VariableSet.singleton x) st defs :: acc.items;
+            } )
+      | None, _ ->
+          let st, defs, v = value ctx st e in
+          let n, st = allocate ctx st (Names.variable x) in
+          ( bind ctx x (Value (Name n)),
+            st,
+            {
+              acc with
+              items =
+                item ~defines:(VariableSet.singleton x) st
+                  (defs @ [ assignment (n, v) ])
+                :: acc.items;
+            } ))
   | Ast.OpDefault (op, abs) ->
-      let name, st = fresh "tempore_d" st in
-      let st, def = function_definition ctx st name abs in
+      let name, st =
+        allocate ctx st ("default_" ^ Names.symbol (Ast.OpName.string_of op))
+      in
+      let st, def = unknown_function ctx st ~name abs in
       let _, st = operation op st in
-      ( st,
+      ( ctx,
+        st,
         {
           acc with
-          stmts = def :: acc.stmts;
+          items = item ~root:true st [ def ] :: acc.items;
           defaults = Ast.OpNameMap.add op name acc.defaults;
         } )
   | Ast.TopDo c ->
-      let name, st = fresh "tempore_run" st in
-      let st, body =
-        in_scope st (fun st -> computation { ctx with top = false } st c)
+      let name, st =
+        allocate ctx st (Printf.sprintf "run_%d" (List.length acc.runs + 1))
       in
+      let outer = st in
+      let ctx', st = enter ctx st (Performers.free_in_computation c) in
+      let st, body = stmts ctx' st Return c in
+      let st = leave ~outer st in
       let defaults =
         List.map
           (fun (op, name) -> (Names.operation op, name))
           (Ast.OpNameMap.bindings acc.defaults)
       in
-      ( st,
+      ( ctx,
+        st,
         {
           acc with
-          stmts = Block (Printf.sprintf "def %s():" name, body) :: acc.stmts;
-          runs =
-            Printf.sprintf "tempore_Run(%s, %s)" name
-              (dictionary_display defaults)
-            :: acc.runs;
+          items =
+            item ~root:true st [ Block (Printf.sprintf "def %s():" name, body) ]
+            :: acc.items;
+          runs = (name, defaults) :: acc.runs;
         } )
 
-let compile ~operations commands =
+(* The items kept: the runs, the default implementations and the
+   definitions they refer to, directly or through other definitions. *)
+let kept items =
+  snd
+    (List.fold_left
+       (fun (needed, kept) item ->
+         if item.root || not (VariableSet.disjoint item.defines needed) then
+           (VariableSet.union needed item.refers, item :: kept)
+         else (needed, kept))
+       (VariableSet.empty, []) items)
+
+(* The statements of the items, a blank line around each definition. *)
+let spaced code =
+  let multiline = function Line _ | Blank -> false | _ -> true in
+  let rec go acc = function
+    | [] -> List.rev acc
+    | s :: rest -> (
+        match acc with
+        | prev :: _ when multiline s || multiline prev ->
+            go (s :: Blank :: acc) rest
+        | _ -> go (s :: acc) rest)
+  in
+  go [] code
+
+let compile ?(avoid = []) ~operations commands =
   let commands = Performers.reachable commands in
   let labels = Names.labels_of_commands commands in
   let ctx =
     {
-      names = Names.of_commands commands;
-      local = VariableSet.empty;
-      in_lifted = false;
+      env = VariableMap.empty;
+      globals = VariableSet.empty;
       top = true;
+      loop = false;
+      loop_params = [];
       depth = 0;
+      avoid = StringSet.of_list (Names.protocol_names @ avoid);
     }
   in
-  let st, { stmts; runs; _ } =
-    List.fold_left (command ctx)
-      ( { next = 0; lifted = []; operations = Ast.OpNameSet.empty },
-        { stmts = []; runs = []; defaults = Ast.OpNameMap.empty } )
+  let st =
+    {
+      scope = StringSet.empty;
+      next = 0;
+      pending = [];
+      flushed = IntMap.empty;
+      operations = Ast.OpNameSet.empty;
+      references = VariableSet.empty;
+      closures = false;
+      looped = false;
+    }
+  in
+  let _, st, { items; runs; _ } =
+    List.fold_left command
+      (ctx, st, { items = []; runs = []; defaults = Ast.OpNameMap.empty })
       commands
   in
   let constructors =
@@ -620,13 +1776,19 @@ let compile ~operations commands =
              (Option.fold ~none:name ~some:(fun b -> name ^ ", " ^ bounds b) b)))
       operations
   in
+  let run (name, defaults) =
+    match defaults with
+    | [] -> Line (Printf.sprintf "tempore_Run(%s, {})," name)
+    | _ ->
+        Bracket
+          ( Printf.sprintf "tempore_Run(%s, {" name,
+            List.map (fun (op, d) -> Line (op ^ ": " ^ d ^ ",")) defaults,
+            "})," )
+  in
   render
-    (constructors @ operations @ List.rev stmts
-    @ [
-        Block
-          ("tempore_RUNS = (", List.rev_map (fun run -> Line (run ^ ",")) runs);
-        Line ")";
-      ])
+    (constructors @ operations
+    @ (Blank :: spaced (List.concat_map (fun item -> item.code) (kept items)))
+    @ [ Blank; Bracket ("tempore_RUNS = (", List.rev_map run runs, ")") ])
 
 let plain_program ~operations commands =
   String.concat "\n"
@@ -635,6 +1797,7 @@ let plain_program ~operations commands =
       "# The compiled program.";
       "";
       compile ~operations commands;
+      "";
       "if __name__ == \"__main__\":";
       "    tempore_run_plain(tempore_RUNS)";
       "";

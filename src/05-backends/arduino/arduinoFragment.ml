@@ -631,272 +631,10 @@ let as_computation = function
   | Applied (p, at) -> reject_function p at
   | Handler_value (h, at) -> reject_handler h at
 
-(* The tail-resumptive operation cases. The continuation of a case is denoted
-   by the variables of [ks]: the variable of the case and those it is unboxed
-   to. An occurrence of one of them is reported with whether it is the subject
-   of an [unbox], that is, a resumption. *)
-
-let rec expression_occurrence ks (e : _ Ast.expression) =
-  match e.it with
-  | Ast.Var x -> if Ast.VariableSet.mem x ks then Some (e.at, false) else None
-  | Ast.Const _ -> None
-  | Ast.Annotated (e, _) -> expression_occurrence ks e
-  | Ast.Tuple es -> List.find_map (expression_occurrence ks) es
-  | Ast.Variant (_, arg) -> Option.bind arg (expression_occurrence ks)
-  | Ast.Lambda (_, c) | Ast.PureLambda (_, c) | Ast.RecLambda (_, _, (_, c)) ->
-      computation_occurrence ks c
-  | Ast.Handler ((_, c), cases) ->
-      List.find_map
-        (computation_occurrence ks)
-        (c :: List.map (fun (_, (_, c)) -> c) (Ast.OpNameMap.bindings cases))
-
-and computation_occurrence ks (c : _ Ast.computation) =
-  let first f g = match f () with Some _ as o -> o | None -> g () in
-  match c.it with
-  | Ast.Return e -> expression_occurrence ks e
-  | Ast.Do (c1, (_, c2)) ->
-      first
-        (fun () -> computation_occurrence ks c1)
-        (fun () -> computation_occurrence ks c2)
-  | Ast.Match (e, cases) ->
-      first
-        (fun () -> expression_occurrence ks e)
-        (fun () ->
-          List.find_map (fun (_, c) -> computation_occurrence ks c) cases)
-  | Ast.Apply (e1, e2) ->
-      first
-        (fun () -> expression_occurrence ks e1)
-        (fun () -> expression_occurrence ks e2)
-  | Ast.Delay (_, c) -> computation_occurrence ks c
-  | Ast.Box (_, e, (_, c)) | Ast.Perform (_, e, (_, c)) ->
-      first
-        (fun () -> expression_occurrence ks e)
-        (fun () -> computation_occurrence ks c)
-  | Ast.Unbox (e, (_, c)) ->
-      first
-        (fun () ->
-          match expression_occurrence ks e with
-          | Some (at, _) -> Some (at, true)
-          | None -> None)
-        (fun () -> computation_occurrence ks c)
-  | Ast.Handle (c, e) ->
-      first
-        (fun () -> computation_occurrence ks c)
-        (fun () -> expression_occurrence ks e)
-
-let rec bound_variable (p : _ Ast.pattern) =
-  match p.it with
-  | Ast.PVar x -> Some x
-  | Ast.PAnnotated (p, _) -> bound_variable p
-  | _ -> None
-
-(* The patterns of the argument and of the continuation of the pattern [p] of
-   an operation case, if it is a pair. *)
-let case_patterns (p : _ Ast.pattern) =
-  match (strip_pattern p).it with
-  | Ast.PTuple [ argument; continuation ] -> Some (argument, continuation)
-  | _ -> None
-
-(* The continuation that the pattern [k] binds: [Some (Some x)] for a variable
-   [x], [Some None] for [_], and [None] for any other pattern. *)
-let continuation_variable (k : _ Ast.pattern) =
-  match (strip_pattern k).it with
-  | Ast.PVar x -> Some (Some x)
-  | Ast.PNonbinding -> Some None
-  | _ -> None
-
-(* The variables denoting the continuation [k], if it is named. *)
-let continuation_set k =
-  Option.fold ~none:Ast.VariableSet.empty ~some:Ast.VariableSet.singleton k
-
-(* Why a case of a handler is not tail-resumptive: its continuation is
-   resumed outside tail position, used other than by a resumption, or not
-   resumed at the end of a branch. *)
-type not_resuming = Resumed_outside_tail | Used_otherwise | Not_resumed
-
-(* A case of the operation [op], of the continuation [k] if it is named, that
-   is not tail-resumptive for [reason] at [at]. *)
-type failure = {
-  at : Location.t;
-  op : Ast.operation;
-  k : Ast.variable option;
-  reason : not_resuming;
-}
-
-exception Not_tail_resumptive of failure
-
-(* The failure [reason] of the case [case] of an operation, whose continuation
-   is [k] if it is named. *)
-let not_resuming_text ~case ~k reason =
-  let continuation = Option.fold ~none:"" ~some:Ast.Variable.string_of k in
-  match (reason, k) with
-  | Resumed_outside_tail, _ ->
-      Printf.sprintf
-        "the continuation `%s` of %s is resumed outside tail position"
-        continuation case
-  | Used_otherwise, _ ->
-      Printf.sprintf
-        "the continuation `%s` of %s is used other than by its resumption in \
-         tail position"
-        continuation case
-  | Not_resumed, Some _ ->
-      Printf.sprintf "%s ends here without resuming its continuation `%s`" case
-        continuation
-  | Not_resumed, None ->
-      Printf.sprintf "%s ends here without resuming its continuation" case
-
-(* [resumed ~op ~k ks c] is the case [c] of the operation [op], whose
-   continuation is [k] if it is named, with its resumption in tail position
-   [continue k with v] replaced by [return v]; [do x <- c in return x] is
-   [c].
-
-   @raise Not_tail_resumptive at the first offending occurrence of [k]. *)
-let rec resumed ~op ~k ks (c : _ Ast.computation) =
-  let located it = Ast.located c.at it in
-  let absent occurrence =
-    Option.iter
-      (fun (at, resumption) ->
-        raise
-          (Not_tail_resumptive
-             {
-               at;
-               op;
-               k;
-               reason =
-                 (if resumption then Resumed_outside_tail else Used_otherwise);
-             }))
-      occurrence
-  in
-  let ends () =
-    absent (computation_occurrence ks c);
-    raise (Not_tail_resumptive { at = c.at; op; k; reason = Not_resumed })
-  in
-  let is_continuation e =
-    match (strip_expression e).it with
-    | Ast.Var x -> Ast.VariableSet.mem x ks
-    | _ -> false
-  in
-  let continue_with c = resumed ~op ~k ks c in
-  match c.it with
-  | Ast.Apply (e1, e2) when is_continuation e1 ->
-      absent (expression_occurrence ks e2);
-      located (Ast.Return e2)
-  | Ast.Apply (e1, e2) -> (
-      match (strip_expression e1).it with
-      | Ast.Lambda abs | Ast.PureLambda abs ->
-          continue_with (located (Ast.Do (located (Ast.Return e2), abs)))
-      | _ -> ends ())
-  | Ast.Unbox (e, (p, c')) when is_continuation e ->
-      let ks =
-        Option.fold ~none:ks
-          ~some:(fun z -> Ast.VariableSet.add z ks)
-          (bound_variable p)
-      in
-      resumed ~op ~k ks c'
-  | Ast.Do ({ it = Ast.Do (c0, (p0, c1)); at }, abs) ->
-      continue_with
-        (located (Ast.Do (c0, (p0, Ast.located at (Ast.Do (c1, abs))))))
-  | Ast.Do (c1, (p, { it = Ast.Return e; _ }))
-    when match (bound_variable p, (strip_expression e).it) with
-         | Some x, Ast.Var y -> Ast.Variable.equal x y
-         | _ -> false ->
-      continue_with c1
-  | Ast.Do (c1, (p, c2)) ->
-      absent (computation_occurrence ks c1);
-      located (Ast.Do (c1, (p, continue_with c2)))
-  | Ast.Match (e, cases) ->
-      absent (expression_occurrence ks e);
-      located
-        (Ast.Match (e, List.map (fun (p, c) -> (p, continue_with c)) cases))
-  | Ast.Delay (q, c') -> located (Ast.Delay (q, continue_with c'))
-  | Ast.Box (rho, e, (p, c')) ->
-      absent (expression_occurrence ks e);
-      located (Ast.Box (rho, e, (p, continue_with c')))
-  | Ast.Unbox (e, (p, c')) ->
-      absent (expression_occurrence ks e);
-      located (Ast.Unbox (e, (p, continue_with c')))
-  | Ast.Perform (op', e, (p, c')) ->
-      absent (expression_occurrence ks e);
-      located (Ast.Perform (op', e, (p, continue_with c')))
-  | Ast.Return _ | Ast.Handle _ -> ends ()
-
-(* The rejection of a case of the operation [op] that is not
-   tail-resumptive. *)
-let reject_not_tail_resumptive { at; op; k; reason } =
-  Error.compilation ~loc:at
-    "%s, so the handler cannot be compiled to direct calls"
-    (String.capitalize_ascii
-       (not_resuming_text
-          ~case:(Printf.sprintf "the case of `%s`" (Ast.OpName.string_of op))
-          ~k reason))
-
 (* The handlers of the unreached definitions. A handler written in a top-level
-   definition is checked for tail-resumption alone, without its types: the
-   first of its cases, in the order {!Ast.OpName.compare}, that is not
-   tail-resumptive is reported. *)
-
-(* How a handler written in a top-level definition is named: by the
-   definition, by a [let] in it, or not at all. *)
-type handler_name = Top_level | Let_bound of Ast.variable | Anonymous
-
-(* The handlers written in [e], each with its name, prepended in reverse order
-   to [acc]. [name] is the name of [e], if it is a handler, and of the handlers
-   that its functions return. *)
-let rec expression_handlers ?(name = Anonymous) acc (e : _ Ast.expression) =
-  match e.it with
-  | Ast.Var _ | Ast.Const _ -> acc
-  | Ast.Annotated (e, _) -> expression_handlers ~name acc e
-  | Ast.Tuple es -> List.fold_left (expression_handlers ?name:None) acc es
-  | Ast.Variant (_, arg) ->
-      Option.fold ~none:acc ~some:(expression_handlers acc) arg
-  | Ast.Lambda (_, c) | Ast.PureLambda (_, c) -> (
-      match c.it with
-      | Ast.Return e -> expression_handlers ~name acc e
-      | _ -> computation_handlers acc c)
-  | Ast.RecLambda (_, _, (_, c)) -> computation_handlers acc c
-  | Ast.Handler ((_, c), cases) ->
-      List.fold_left computation_handlers ((name, cases) :: acc)
-        (c :: List.map (fun (_, (_, c)) -> c) (Ast.OpNameMap.bindings cases))
-
-and computation_handlers acc (c : _ Ast.computation) =
-  match c.it with
-  | Ast.Return e -> expression_handlers acc e
-  | Ast.Do ({ it = Ast.Return e; _ }, (p, c2)) ->
-      let name =
-        match ((strip_expression e).it, bound_variable p) with
-        | Ast.Handler _, Some x -> Let_bound x
-        | _ -> Anonymous
-      in
-      computation_handlers (expression_handlers ~name acc e) c2
-  | Ast.Do (c1, (_, c2)) ->
-      computation_handlers (computation_handlers acc c1) c2
-  | Ast.Match (e, cases) ->
-      List.fold_left
-        (fun acc (_, c) -> computation_handlers acc c)
-        (expression_handlers acc e)
-        cases
-  | Ast.Apply (e1, e2) -> expression_handlers (expression_handlers acc e1) e2
-  | Ast.Delay (_, c) -> computation_handlers acc c
-  | Ast.Box (_, e, (_, c)) | Ast.Unbox (e, (_, c)) | Ast.Perform (_, e, (_, c))
-    ->
-      computation_handlers (expression_handlers acc e) c
-  | Ast.Handle (c, e) -> expression_handlers (computation_handlers acc c) e
-
-(* The first case of the operation cases [cases] that is not tail-resumptive,
-   if any, with the reason. A case whose continuation is bound by a pattern
-   other than a variable or [_] is not checked. *)
-let first_not_tail_resumptive cases =
-  List.find_map
-    (fun (op, (p, body)) ->
-      match
-        Option.bind (case_patterns p) (fun (_, k) -> continuation_variable k)
-      with
-      | Some k -> (
-          match resumed ~op ~k (continuation_set k) body with
-          | _ -> None
-          | exception Not_tail_resumptive failure -> Some failure)
-      | None -> None)
-    (Ast.OpNameMap.bindings cases)
+   definition is checked for tail-resumption alone, without its types
+   ({!TailResumptive}): the first of its cases, in the order
+   {!Ast.OpName.compare}, that is not tail-resumptive is reported. *)
 
 (* The warnings of the handlers that are not tail-resumptive among those
    written in the top-level definitions of [sources] that are not [reached],
@@ -911,10 +649,11 @@ let unreached_handler_warnings ~reached sources =
           List.filter_map
             (fun (name, cases) ->
               Option.map
-                (fun { at; op; k; reason } ->
+                (fun { TailResumptive.at; op; k; reason } ->
                   let handler =
                     match name with
-                    | Top_level -> Printf.sprintf "The handler `%s`" definition
+                    | TailResumptive.Top_level ->
+                        Printf.sprintf "The handler `%s`" definition
                     | Let_bound h ->
                         Printf.sprintf
                           "The handler `%s` in the definition of `%s`"
@@ -931,7 +670,7 @@ let unreached_handler_warnings ~reached sources =
                         "%s is not tail-resumptive: %s; it is not compiled for \
                          the device, and the interpreter can run it"
                         handler
-                        (not_resuming_text
+                        (TailResumptive.not_resuming_text
                            ~case:
                              (Printf.sprintf "its case of `%s`"
                                 (Ast.OpName.string_of op))
@@ -939,8 +678,10 @@ let unreached_handler_warnings ~reached sources =
                     labels = [];
                     notes = [];
                   })
-                (first_not_tail_resumptive cases))
-            (List.rev (expression_handlers ~name:Top_level [] e))
+                (TailResumptive.first_not_tail_resumptive cases))
+            (List.rev
+               (TailResumptive.expression_handlers
+                  ~name:TailResumptive.Top_level [] e))
       | Ast.TopLet _ | Ast.TopDo _ | Ast.TyDef _ | Ast.OpSig _ | Ast.OpDefault _
         ->
           [])
@@ -1159,18 +900,20 @@ and handler env st parameters (ret_pattern, ret_body) op_cases =
    value it resumes with. *)
 and operation_case env st op ((p, body) : _ Ast.abstraction) =
   let st, argument, result = operation_types p.at env st op in
-  match case_patterns p with
+  match TailResumptive.case_patterns p with
   | Some (argument_pattern, continuation_pattern) ->
       let k =
-        match continuation_variable continuation_pattern with
+        match TailResumptive.continuation_variable continuation_pattern with
         | Some k -> k
         | None ->
             unsupported continuation_pattern.at
               "patterns of continuations other than variables"
       in
       let body =
-        try resumed ~op ~k (continuation_set k) body
-        with Not_tail_resumptive failure -> reject_not_tail_resumptive failure
+        try
+          TailResumptive.resumed ~op ~k (TailResumptive.continuation_set k) body
+        with TailResumptive.Not_tail_resumptive failure ->
+          TailResumptive.reject failure
       in
       let st, case_parameter, env = pattern env st argument_pattern argument in
       let st, case_body = computation env st ~tail:false body in

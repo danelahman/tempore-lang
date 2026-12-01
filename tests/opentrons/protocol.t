@@ -652,9 +652,10 @@ does.
   === Run 1 ===
   return 4
 
-A binding file may not define names with the prefixes of the runtime, the names
-of the protocol or those of the compiled program, may not use a constructor or
-an operation that the program does not have, and must define setup.
+A binding file may not define names with the prefixes of the runtime or the
+names of the protocol, may not use a constructor or an operation that the
+program does not have, and must define setup. The compiled program names its
+definitions so that they avoid the names of the binding file.
 
   $ ../../tempore --grades time-interval --emit-opentrons bad.py \
   >   --bind protocol_bad_bindings.py protocol_ok.tpe
@@ -663,7 +664,6 @@ an operation that the program does not have, and must define setup.
   Error: protocol_bad_bindings.py, line 9: the name `tempore_count` begins with `tempore_` or `_tempore_`, which are reserved for the runtime and the compiled program
   Error: protocol_bad_bindings.py, line 10: the name `metadata` is defined by the protocol
   Error: protocol_bad_bindings.py, line 13: the name `run` is defined by the protocol
-  Error: protocol_bad_bindings.py, line 17: the name `probe_0` is defined by the compiled program
   Error: protocol_bad_bindings.py, line 33: the name `tempore_con_Missing` names no constructor of the program
   Error: protocol_bad_bindings.py, line 33: the name `tempore_op_Missing` names no operation of the program
   Error: protocol_bad_bindings.py: no function `setup` is defined

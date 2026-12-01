@@ -17,41 +17,11 @@ replaced by it before the comparison.
   >   diff interpreter.out python.out && cat python.out
   > }
 
-The handler examples.
+The handler examples whose handlers are tail-resumptive.
 
-  $ parity time-lower-bound ../../examples/handlers/lower_bound.tpe
-  === Run 1 ===
-  return 48
-  
-  === Run 2 ===
-  return 23
-  
-  === Run 3 (unhandled operation) ===
-  perform Set 42 (<continuation>)
-  
-
-As the interpreter, the Python program ends with exit code 3 when a run fails:
-
-  $ ../../tempore ../../examples/handlers/lower_bound.tpe > /dev/null
-  [3]
-  $ python3 _opentrons/protocols/program.py > /dev/null
-  [3]
   $ parity time-lower-bound ../../examples/handlers/nested.tpe
   === Run 1 ===
   return 7
-  
-  $ parity time-upper-bound ../../examples/handlers/upper_bound.tpe
-  === Run 1 ===
-  return 45
-  
-  === Run 2 ===
-  return 0
-  
-  === Run 3 ===
-  return 46
-  
-  === Run 4 ===
-  return 42
   
   $ parity time-lower-bound ../../examples/handlers/3d_printing.tpe
   === Run 1 ===
@@ -72,43 +42,35 @@ As the interpreter, the Python program ends with exit code 3 when a run fails:
   return Epoxy
   
 
-Continuations resumed twice, nested handlers forwarding operations to the outer
-one, and deep handling of every call in the continuation.
+Handlers whose cases run outside them, operations forwarded past a handler,
+return cases, a closure called under a handler other than the one it was
+created under, handlers returned by a function, and a case whose operation no
+handler handles.
 
-  $ parity time-lower-bound handlers_resume.tpe
+  $ parity time-lower-bound handlers_tail.tpe
   === Run 1 ===
-  return (3::2::2::1::2::1::1::0::[])
+  return 40
   
   === Run 2 ===
-  return ((1, 1)::(1, 0)::(0, 1)::(0, 0)::[], 1::11::10::0::11::10::[])
+  return 7
   
   === Run 3 ===
-  return ((1, 1::[])::(0, 0::[])::[])
+  return 102
   
   === Run 4 ===
-  return (0, 4::3::2::1::0::[])
+  return 201
   
   === Run 5 ===
-  return "done"
+  return 6
   
-
-Continuations dropped, with the frames inside the handler.
-
-  $ parity time-upper-bound handlers_drop.tpe
-  === Run 1 ===
-  return (Some 3)
+  === Run 6 ===
+  return (6, 10)
   
-  === Run 2 ===
-  return None
+  === Run 7 ===
+  return 60
   
-  === Run 3 ===
-  return (None, "after")
-  
-  === Run 4 ===
-  return None
-  
-  === Run 5 ===
-  return (Some 43)
+  === Run 8 (unhandled operation) ===
+  perform Log 3 (<continuation>)
   
 
 Continuations that bind the same variable one inside the other, as the calls
@@ -148,6 +110,13 @@ handler; and runs that end at an unhandled operation call.
   return (Some (Reading 5))
   
 
+As the interpreter, the Python program ends with exit code 3 when a run fails:
+
+  $ ../../tempore defaults.tpe > /dev/null
+  [3]
+  $ python3 _opentrons/protocols/program.py > /dev/null
+  [3]
+
 Operations with running-time bounds and no binding functions: their runs end
 at the unhandled call, or run the default implementation.
 
@@ -166,16 +135,6 @@ at the unhandled call, or run the default implementation.
   
   === Run 5 ===
   return 2
-  
-
-A handler applied to 100000 calls, its continuation growing with them, runs in
-Python without a bound on the depth of the stack.
-
-  $ ../../tempore --emit-opentrons deep_effects.py effects_deep.tpe &&
-  > python3 _opentrons/protocols/deep_effects.py
-  Wrote _opentrons/protocols/deep_effects.py
-  === Run 1 ===
-  return 4999950000
   
 
 The monitors of binding functions on the virtual clock: a call is checked
@@ -271,3 +230,79 @@ bounds of the operations it names, compound ones included.
   > grep '^tempore_op_C ' _opentrons/protocols/compound.py
   Wrote _opentrons/protocols/compound.py
   tempore_op_C = tempore_Operation("C", tempore_Bounds(tempore_Fraction(3, 1), True, tempore_Fraction(6, 1), True))
+
+A handler compiles to direct calls only if it is tail-resumptive: each of its
+operation cases resumes its continuation exactly once on every path, in tail
+position, and uses it in no other way. A handler of the code of a run, or of a
+default implementation, that is not is refused at the offending occurrence of
+the continuation, or at the end of a branch that does not resume it, with the
+messages of the Arduino backend:
+
+  $ refuse () { ../../tempore --grades "$1" --emit-opentrons refused.py "$2"; echo "exit $?"; }
+
+  $ refuse time-lower-bound ../../examples/handlers/lower_bound.tpe
+  File "../../examples/handlers/lower_bound.tpe", line 61, characters 23-24:
+  61 |       let y = continue k with 42 in
+                              ^
+  Compilation error: The continuation `k` of the case of `Get` is resumed outside tail position, so the handler cannot be compiled to direct calls
+  exit 1
+
+  $ cat > twice.tpe <<'TPE'
+  > operation Ping : unit ~> nat ! 0
+  > let twice =
+  >   handler
+  >   | x -> x
+  >   | Ping () k -> let a = continue k with 1 in continue k with a
+  > run handle perform Ping () with twice
+  > TPE
+  $ refuse time-lower-bound twice.tpe
+  File "twice.tpe", line 5, characters 34-35:
+  5 |   | Ping () k -> let a = continue k with 1 in continue k with a
+                                        ^
+  Compilation error: The continuation `k` of the case of `Ping` is resumed outside tail position, so the handler cannot be compiled to direct calls
+  exit 1
+
+  $ cat > never.tpe <<'TPE'
+  > operation Ping : nat ~> nat ! 0
+  > let branch =
+  >   handler
+  >   | x -> x
+  >   | Ping n k -> if n = 0 then continue k with 1 else 0
+  > run handle perform Ping 1 with branch
+  > TPE
+  $ refuse time-upper-bound never.tpe
+  File "never.tpe", line 5, characters 53-54:
+  5 |   | Ping n k -> if n = 0 then continue k with 1 else 0
+                                                           ^
+  Compilation error: The case of `Ping` ends here without resuming its continuation `k`, so the handler cannot be compiled to direct calls
+  exit 1
+
+  $ cat > passed.tpe <<'TPE'
+  > operation Ping : unit ~> nat ! 0
+  > let passed =
+  >   handler
+  >   | x -> x
+  >   | Ping () k -> let resume c = continue c with 1 in resume k
+  > run handle perform Ping () with passed
+  > TPE
+  $ refuse time-lower-bound passed.tpe
+  File "passed.tpe", line 5, characters 60-61:
+  5 |   | Ping () k -> let resume c = continue c with 1 in resume k
+                                                                  ^
+  Compilation error: The continuation `k` of the case of `Ping` is used other than by its resumption in tail position, so the handler cannot be compiled to direct calls
+  exit 1
+
+A handler that no run and no default implementation uses is not compiled, nor
+checked:
+
+  $ cat > unused.tpe <<'TPE'
+  > operation Ping : unit ~> nat ! 0
+  > let twice =
+  >   handler
+  >   | x -> x
+  >   | Ping () k -> let a = continue k with 1 in continue k with a
+  > run return 0
+  > TPE
+  $ refuse time-lower-bound unused.tpe
+  Wrote _opentrons/protocols/refused.py
+  exit 0

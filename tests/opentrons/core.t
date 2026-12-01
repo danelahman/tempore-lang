@@ -350,8 +350,9 @@ each run, which is dropped before the comparison.
   return (0, 150, 300)
   
 
-Values nested deeper than a bound are built from temporaries, as Python limits
-the nesting of parentheses in an expression.
+A list literal is one call of tempore_list, and the components of values nested
+deeper than a bound are bound to variables, as Python limits the nesting of
+parentheses in an expression.
 
   $ parity nesting.tpe
   === Run 1 ===
@@ -370,8 +371,8 @@ the nesting of parentheses in an expression.
   return 119
   
 
-Matches nested deeper than a bound have their cases lifted out of the
-definition, as Python limits the levels of indentation.
+A match in the last case of a match is an elif, so that a chain of else-if
+tests does not nest, as Python limits the levels of indentation.
 
   $ parity nested_matches.tpe
   === Run 1 ===
@@ -381,8 +382,10 @@ definition, as Python limits the levels of indentation.
   return 0
   
 
-Recursion 100000 deep, beyond the reach of the interpreter in a test, runs in
-Python without a bound on the depth of the stack.
+Recursion compiles to recursive Python functions. A self tail call is an
+iteration of a loop, so that it runs at any depth; recursion out of tail
+position runs within the depth of the Python stack, and beyond it the run ends
+with a run-time error.
 
   $ ../../tempore --emit-opentrons deep.py deep.tpe &&
   > python3 _opentrons/protocols/deep.py
@@ -391,11 +394,10 @@ Python without a bound on the depth of the stack.
   return 100000
   
   === Run 2 ===
-  return 5000050000
+  return 125250
   
   === Run 3 ===
-  return 100000
+  return 250500
   
-  === Run 4 ===
-  return 10000100000
-  
+  Run-time error: Recursion deeper than the Python interpreter allows
+  [3]

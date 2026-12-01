@@ -280,7 +280,10 @@ Such handlers resemble stateless runners (Ahman and Bauer, ESOP 2020):
 A case that resumes its continuation twice or not at all, computes after the
 resumption, or passes the continuation on is refused at the occurrence of
 the continuation, or at the end of the branch that does not resume it; the
-return case is not constrained.
+return case is not constrained. The check of tail-resumption, in
+[`../tailresumptive`](../tailresumptive/tailResumptive.mli), is shared with
+the [Opentrons backend](../opentrons/README.md#handlers), which compiles
+tail-resumptive handlers only, with the same messages.
 
 Under a manifest, a handler written in a top-level definition of the
 program's sources that the tasks do not reach is not refused when it is not

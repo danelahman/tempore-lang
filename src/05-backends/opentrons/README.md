@@ -5,9 +5,11 @@ single-file Opentrons Python protocol for the Opentrons Flex, accepted by the
 Opentrons App and by the simulator `opentrons_simulate`.
 
 - Grades are erased.
-- The program is executed by an abstract machine included in the file, so
-  that handlers, continuations and recursion behave as in the small-step
-  interpreter.
+- The program compiles to direct-style Python: functions are Python
+  functions, a `let` is an assignment and a match a chain of `if` tests, so
+  that the protocol can be read as the program.
+- Handlers must be tail-resumptive, and compile to Python functions that the
+  runtime calls where an operation is performed.
 - The calls of the binding functions are monitored against the running-time
   bounds of their operations while the protocol runs.
 
@@ -33,39 +35,128 @@ A binding function declares the nominal duration of its action by
 constructor.
 
 The binding file must not define the names `metadata`, `requirements` and
-`run`, names beginning with `tempore_` or `_tempore_`, nor the names of the
-top-level definitions of the compiled program. Every name `tempore_con_X` or
-`tempore_op_X` it uses must be declared by the compiled program.
+`run`, nor names beginning with `tempore_` or `_tempore_`. Every name
+`tempore_con_X` or `tempore_op_X` it uses must be declared by the compiled
+program. The compiled program names its definitions so that they avoid the
+names of the binding file.
 
 ## The compiled program
 
 The compiled program declares each constructor `Label` of the program as a
 class `tempore_con_Label` and each operation `Op` as a `tempore_Operation`
-value `tempore_op_Op`, with the running-time bounds of the operation. The
-code, the handlers, the default implementations, and the binding dictionary
-of `run` refer to them by these names. A name other than ASCII letters and
-digits with single underscores between them is escaped and followed by its
-bytes in hexadecimal, so that `Show'` is declared as
-`tempore_op_Show_p_53686f7727_`.
+value `tempore_op_Op`, with the running-time bounds of the operation. A name
+other than ASCII letters and digits with single underscores between them is
+escaped and followed by its bytes in hexadecimal, so that `Show'` is declared
+as `tempore_op_Show_p_53686f7727_`.
+
+The definitions follow, in the order of the program, each under the name of
+its variable. The bead clean-up of
+[`cleanup.tpe`](../../../examples/opentrons/cleanup.tpe), for example,
+compiles to
+
+    def cleanup_steps_Bind(beads):
+        name = beads.arg
+        tempore_op_AddBeads()
+        tempore_delay(7)
+        tempore_op_MagnetOn()
+        return tempore_con_Beads(name)
+
+    ...
+
+    cleanup_steps = tempore_Handler({
+        tempore_op_Bind: cleanup_steps_Bind,
+        tempore_op_Wash: cleanup_steps_Wash,
+        tempore_op_EluteDNA: cleanup_steps_EluteDNA,
+    })
+
+    def cleanup(beads):
+        settling = tempore_op_Bind(beads)
+        tempore_delay(4)
+        drying = tempore_op_Wash(settling)
+        tempore_delay(3)
+        return tempore_op_EluteDNA(drying)
+
+    def run_1():
+        with tempore_handling(cleanup_steps):
+            return cleanup(tempore_con_Beads("beads"))
 
 ## From programs to protocols
 
-- Values. Arguments and results are Python values: a `nat` is an `int`, an
-  `int` a `tempore_Int`, a subclass of `int`, a `string` a `str`, a tuple a
-  `tuple`, and `()` the unit value. A value of a constructor `Label` is an
-  instance of `tempore_con_Label`, its argument the attribute `arg`.
-- Operations. An operation call that no handler handles calls the binding
-  function of the operation. Default implementations, which model the device
-  for runs without it, are not run on the robot or in the simulator; the file
-  run as a script runs them, outside every handler, in place of the binding
-  functions.
-- Delays. `delay q` calls `protocol.delay` for `q` units of duration.
-- Boxes. `box` binds the value it boxes and `unbox` the value it unboxes;
-  neither generates an action.
-- Handlers. Handlers are deep, as in the interpreter. The abstract machine
-  keeps an explicit stack of frames, so that the depth of the Python stack
-  does not grow with the recursion of the program, and a continuation may be
-  dropped or resumed more than once.
+- Values. A `nat` is an `int`, an `int` a `tempore_Int`, a subclass of
+  `int`, a `float` a `float`, a `string` a `str`, a tuple a `tuple`, and `()`
+  the unit value. A value of a constructor `Label` is an instance of
+  `tempore_con_Label`, its argument the attribute `arg`. A list literal is
+  `tempore_list(...)`.
+- Functions. A function defined by a `let` is a Python function of the
+  parameters of its curried form, a unit parameter left out, called with all
+  its arguments at once. A partial application is a lambda. A variable keeps
+  its name, followed by `_` if it is a keyword or a builtin of Python and by a
+  number if the name is already taken in its scope. The operators of the
+  standard library are operators of Python where their semantics agree, such
+  as `+` on natural numbers, and functions of the runtime otherwise, such as
+  `tempore_eq` for structural equality.
+- Computations. A `let` is an assignment, a sequence is a sequence of
+  statements, and a match a chain of `if` and `elif` tests of its subject,
+  the last case in `else`, as every match is exhaustive. A subcomputation of
+  an argument, as in `f (g x)`, is a nested call `f(g(x))`.
+- Operations. `perform Op v` is the call `tempore_op_Op(v)`. An operation call
+  that no handler handles calls the binding function of the operation. Default
+  implementations, which model the device for runs without it, are not run on
+  the robot or in the simulator. The file run as a script runs them, with no
+  handler installed, in place of the binding functions.
+- Delays. `delay q` is `tempore_delay(q)`, which calls `protocol.delay` for
+  `q` units of duration.
+- Boxes. `box` and `unbox` are erased: the variable they bind is the value
+  boxed or unboxed, and neither generates an action.
+
+## Handlers
+
+A handler compiles only if it is tail-resumptive: each of its operation cases
+resumes its continuation exactly once on every path, in tail position, and
+uses it in no other way. The check is shared with the Arduino backend. A case
+is then a Python function from the argument of the operation to the value the
+continuation is resumed with, `continue k with v` being `return v`, and the
+handler a `tempore_Handler` of its cases by operation and of its return case,
+if that does not return its input.
+
+`handle c with h` is a block `with tempore_handling(h):` around the code of
+`c`, followed by the return case applied to its value. The runtime keeps the
+stack of the installed handlers, so that handlers are deep, as in the
+interpreter:
+
+- an operation is handled by the innermost installed handler that has a case
+  for it, and forwarded past those that have none;
+- a case runs with the handlers outside its own installed, so that the
+  operations it performs go to them, and then to the binding functions;
+- a function performs its operations under the handlers installed where it is
+  called, not where it is created.
+
+The stack of handlers is dynamic, rather than specialised per handler at
+compile time as in the Arduino backend, since Python functions are values: a
+closure or a handler passed to a function needs no copy of the code for each
+context, and each definition of the program is one Python definition.
+
+## Recursion
+
+Recursion is recursion of Python functions. A self tail call of a function
+whose body creates no function is an iteration of a loop, so that it runs at
+any depth. Any other recursion runs within the depth of the Python stack,
+about a thousand nested calls. Beyond it the run ends with the run-time error
+`Recursion deeper than the Python interpreter allows`. The examples recurse
+at most a few levels deep.
+
+## Refused programs
+
+A program is refused when a handler of the code of its runs or of its default
+implementations is not tail-resumptive. The error is reported at the
+offending occurrence of the continuation, or at the end of the branch that
+does not resume it:
+
+    File "never.tpe", line 5, characters 53-54:
+    5 |   | Ping n k -> if n = 0 then continue k with 1 else 0
+                                                             ^
+    Compilation error: The case of `Ping` ends here without resuming its
+    continuation `k`, so the handler cannot be compiled to direct calls
 
 The protocol is refused when
 
@@ -86,6 +177,11 @@ Such an operation that a handler does have a case for is a warning if it is
 atomic, since a call may escape the handlers, and ends the protocol with an
 error if one does. It is accepted silently if it is compound, since a
 compound operation is performed by handlers only.
+
+A compilation to effect trees run by an abstract machine, which supports
+general handlers, is kept in
+[`../opentrons-machine`](../opentrons-machine/README.md). The command line
+and the web interface do not offer it.
 
 ## Monitors and the time unit
 
