@@ -1,10 +1,11 @@
 ; The compilation of Tempore programs to Python effect trees run by an
-; abstract machine, with general handlers. It is not selectable from the
-; command line or the web interface; tests/opentrons-machine exercises it.
+; abstract machine, with general handlers, of the command-line option
+; --emit-opentrons-abstract-machine and of the backend Opentrons (abstract
+; machine) of the web interface.
 
 (library
  (name opentronsMachine)
- (libraries utils language grades performers zarith))
+ (libraries utils language grades performers opentronsBackend zarith))
 
 ; The runtime is embedded in the library as the string
 ; Machine_runtime.contents, as the standard library is in the loader.

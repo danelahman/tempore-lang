@@ -9,5 +9,6 @@
   backend
   timeline
   opentronsBackend
+  opentronsMachine
   arduinoBackend
   utils))

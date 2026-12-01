@@ -9,6 +9,7 @@
   loader
   timeline
   opentronsBackend
+  opentronsMachine
   performers
   arduinoBackend
   typechecker

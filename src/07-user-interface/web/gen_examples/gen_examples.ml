@@ -73,6 +73,7 @@ let print_example buf root (entry : ExampleIndex.entry) =
        \          description = %s;\n\
        \          path = %s;\n\
        \          backend = %s;\n\
+       \          also = [ %s ];\n\
        \          settings = [ %s ];\n\
        \        };\n"
        (quoted entry.title) (quoted entry.grade)
@@ -80,7 +81,9 @@ let print_example buf root (entry : ExampleIndex.entry) =
           ~some:(fun r -> "Some " ^ quoted r)
           entry.resources)
        (quoted source) (quoted entry.description) (quoted entry.path)
-       (quoted entry.backend) settings)
+       (quoted entry.backend)
+       (String.concat "; " (List.map quoted entry.also))
+       settings)
 
 let print_group buf root
     (({ label; short; summary } : ExampleIndex.summary), entries) =
@@ -107,6 +110,8 @@ let preamble =
   \  path : string;  (** relative to the project root, for links from the \
    documentation *)\n\
   \  backend : string;  (** the key of its backend in BackendRegistry *)\n\
+  \  also : string list;  (** the keys of the further backends whose galleries \
+   list it *)\n\
   \  settings : (string * string) list;  (** the values of inputs of its \
    backend, by key *)\n\
    }\n\n\

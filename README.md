@@ -136,6 +136,10 @@ Command-line options:
   direct-style Python, and writes them to `file.py`, without running them. The
   handlers the runs use must be tail-resumptive. A file name without a
   directory names a file in `_opentrons/protocols`.
+- `--emit-opentrons-abstract-machine <file.py>` writes the files as
+  `--emit-opentrons` does, compiled instead to effect trees run by an abstract
+  machine in the written file, which supports general handlers, in less
+  readable Python.
 - `--emit-arduino <directory>` typechecks the files, compiles them to C++, and
   writes them to `directory`, without running them. A name without a directory
   component names a directory in `_arduino/projects`. See the Arduino backend's
@@ -209,8 +213,8 @@ Loading an existing example selects the grades of both selectors accordingly.
 
 #### Backend selection
 
-The backend selector chooses between the interpreter, Arduino and Opentrons
-(see [Backends](#backends)).
+The backend selector chooses between the interpreter, Arduino, Opentrons and
+Opentrons (abstract machine) (see [Backends](#backends)).
 
 Choosing a backend loads its default example and makes the gallery list the
 examples of that backend.
@@ -227,7 +231,7 @@ The query parameters of the web interface's URL name and determine what the page
 | `example`   | the example, by its path relative to `examples`                              |
 | `grades`    | the grade algebra                                                            |
 | `resources` | the resource grade algebra, the grade algebra itself for the identity system |
-| `backend`   | the backend: `interpreter`, `arduino` or `opentrons`                         |
+| `backend`   | the backend: `interpreter`, `arduino`, `opentrons` or `opentrons-abstract-machine` |
 | `line`      | a line of the example to highlight, from 1                                   |
 
 An example is
@@ -773,9 +777,13 @@ App and by the simulator `opentrons_simulate`. A binding file in Python loads
 the labware, pipettes and modules and implements the operations. The program
 compiles to direct-style Python that can be read as the program, its
 handlers, which must be tail-resumptive, to Python functions, and run-time
-monitors check the running-time bounds of the operations. The details and the
-examples, in [`examples/opentrons/`](examples/opentrons/), are in
-[`src/05-backends/opentrons/README.md`](src/05-backends/opentrons/README.md).
+monitors check the running-time bounds of the operations. The option
+`--emit-opentrons-abstract-machine`, and the backend Opentrons (abstract
+machine) of the web interface, compile instead to effect trees run by an
+abstract machine in the written file, which supports general handlers, such
+as those of [`examples/handlers/lower_bound.tpe`](examples/handlers/lower_bound.tpe).
+The details and the examples, in [`examples/opentrons/`](examples/opentrons/),
+are in [`src/05-backends/opentrons/README.md`](src/05-backends/opentrons/README.md).
 
 #### Quick start
 <!-- web-skip -->
@@ -1262,9 +1270,9 @@ as in [Millet](https://github.com/matijapretnar/millet):
   diagnostics.
 - `05-backends`: the interpreter, the Arduino and Opentrons backends, the
   check of tail-resumptive handlers they share, the analysis of the performers
-  of operations, and the run timelines. `opentrons-machine/` keeps a
+  of operations, and the run timelines. `opentrons-machine/` holds the
   compilation to Python effect trees run by an abstract machine, with general
-  handlers, which the command line and the web interface do not offer.
+  handlers, of `--emit-opentrons-abstract-machine`.
 - `06-loader`: the loading of programs through the stages above, with the
   standard library `stdlib.tpe`.
 - `07-user-interface`: the command line interface (`cli/`) and the web

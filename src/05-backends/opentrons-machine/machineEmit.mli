@@ -1,8 +1,8 @@
 (** Compilation of Tempore programs to Python effect trees run by an abstract
     machine, which supports general handlers: a continuation may be resumed any
-    number of times, outside tail position, or not at all. The backend is not
-    offered by the command line or the web interface, which compile by the
-    direct-style backend of the library [opentronsBackend].
+    number of times, outside tail position, or not at all. The command line
+    selects it by [--emit-opentrons-abstract-machine], and the web interface by
+    the backend Opentrons (abstract machine) ({!MachineCompiler}).
 
     A program compiles to Python definitions over a runtime, {!runtime}, that is
     included verbatim before them. Grades are erased: [box] binds the value it

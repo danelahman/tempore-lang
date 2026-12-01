@@ -6,6 +6,7 @@ type entry = {
   path : string;
   description : string;
   backend : string;
+  also : string list;
   settings : (string * string) list;
 }
 
@@ -37,8 +38,20 @@ let grades_of_string field =
       )
   | _ -> (field, None)
 
-let example group title grades path description backend settings =
+(* The backends field: the backend, followed by blanks and the further
+   backends whose galleries list the example. *)
+let backends_of_string field =
+  match
+    String.split_on_char ' ' field
+    |> List.concat_map (String.split_on_char '\t')
+    |> List.filter (( <> ) "")
+  with
+  | backend :: also -> (backend, also)
+  | [] -> failwith "an empty backend field of the example index"
+
+let example group title grades path description backends settings =
   let grade, resources = grades_of_string grades in
+  let backend, also = backends_of_string backends in
   Example
     {
       group;
@@ -48,6 +61,7 @@ let example group title grades path description backend settings =
       path = "examples/" ^ path;
       description;
       backend;
+      also;
       settings;
     }
 
@@ -114,17 +128,27 @@ let checked (entry : entry) =
               %s"
              entry.grade resources entry.path))
     entry.resources;
-  match BackendRegistry.find entry.backend with
-  | None ->
-      failwith
-        (Printf.sprintf
-           "the example index names the unknown backend `%s` for %s"
-           entry.backend entry.path)
-  | Some backend ->
-      {
-        entry with
-        settings = List.map (checked_setting backend entry.path) entry.settings;
-      }
+  let backend key =
+    match BackendRegistry.find key with
+    | None ->
+        failwith
+          (Printf.sprintf
+             "the example index names the unknown backend `%s` for %s" key
+             entry.path)
+    | Some backend -> backend
+  in
+  List.iter
+    (fun key ->
+      ignore
+        (List.map (checked_setting (backend key) entry.path) entry.settings))
+    entry.also;
+  {
+    entry with
+    settings =
+      List.map
+        (checked_setting (backend entry.backend) entry.path)
+        entry.settings;
+  }
 
 let read index_path =
   let lines =
@@ -189,11 +213,15 @@ let defaults entries paths =
         match
           List.find_opt (fun (entry : entry) -> entry.path = path) entries
         with
-        | Some entry -> (entry.backend, path)
+        | Some entry ->
+            List.map
+              (fun backend -> (backend, path))
+              (entry.backend :: entry.also)
         | None ->
             failwith
               (Printf.sprintf "the default %s is not a listed example" path))
       paths
+    |> List.concat
   in
   List.iter
     (fun (backend, _) ->

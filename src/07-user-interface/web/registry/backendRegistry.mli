@@ -187,6 +187,12 @@ val opentrons : entry
     timeline of the run ({!Timeline}), unfolded at first; its cells are grades,
     so the time unit does not apply to them. *)
 
+val opentrons_machine : entry
+(** Opentrons protocols compiled to effect trees run by an abstract machine
+    ({!OpentronsMachine.MachineCompiler}), which supports general handlers, of
+    key ["opentrons-abstract-machine"]; its inputs, observer and messages are
+    those of {!opentrons}. *)
+
 val entries : entry list
 (** The backends, in the order of the selector, {!interpreter} first. *)
 

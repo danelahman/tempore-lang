@@ -179,9 +179,10 @@ error if one does. It is accepted silently if it is compound, since a
 compound operation is performed by handlers only.
 
 A compilation to effect trees run by an abstract machine, which supports
-general handlers, is kept in
-[`../opentrons-machine`](../opentrons-machine/README.md). The command line
-and the web interface do not offer it.
+general handlers, is in [`../opentrons-machine`](../opentrons-machine/README.md).
+It is selected by `--emit-opentrons-abstract-machine` in place of
+`--emit-opentrons`, with the same further options, and by the backend
+Opentrons (abstract machine) of the web interface.
 
 ## Monitors and the time unit
 

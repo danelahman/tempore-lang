@@ -33,7 +33,8 @@ standard output with exit code 0.
                             --help grade-systems
   
   Backends:
-    --emit-opentrons FILE   Compile the files to Python; see --help opentrons
+    --emit-opentrons FILE   Compile the files to Python, direct-style or with
+                            general handlers; see --help opentrons
     --emit-arduino DIR      Compile the files to C++; see --help arduino
   
   Help:
@@ -203,9 +204,14 @@ standard output with exit code 0.
                            handlers the runs use must be tail-resumptive, and a
                            file name without a directory names a file in
                            _opentrons/protocols
-    --bind FILE            With --emit-opentrons, write an Opentrons protocol
-                           whose operations are performed by the functions of the
-                           Python binding file FILE
+    --emit-opentrons-abstract-machine FILE
+                           Write the files as --emit-opentrons does, compiled to
+                           effect trees run by an abstract machine in the written
+                           file, which supports general handlers, in less readable
+                           Python
+    --bind FILE            With either emit option above, write an Opentrons
+                           protocol whose operations are performed by the
+                           functions of the Python binding file FILE
     --time-unit UNIT       Set the length of a unit of duration of the protocol
                            written with --bind: seconds, minutes, hours or a
                            positive number of seconds (default: seconds)
@@ -235,6 +241,12 @@ standard output with exit code 0.
         --time-unit minutes \
         --simulate \
         examples/opentrons/elisa.tpe
+    Write lower_bound.tpe, which --emit-opentrons refuses since a handler resumes
+    its continuation outside tail position, to _opentrons/protocols/lower_bound.py
+    as a Python program run by the abstract machine:
+      ./tempore --grades time-lower-bound \
+        --emit-opentrons-abstract-machine lower_bound.py \
+        examples/handlers/lower_bound.tpe
   
   See src/05-backends/opentrons/README.md.
 
@@ -356,7 +368,7 @@ unknown is listed at the start of a line of the help.
   >   ../tempore "$name" < /dev/null 2>&1 > /dev/null | grep -q "unknown option '$name'" || echo "$name"
   > done > accepted
   $ wc -l < accepted | tr -d ' '
-  28
+  29
   $ for name in $(cat accepted); do
   >   grep -qE "^  $name( |$)" all || echo "not listed: $name"
   > done
@@ -396,7 +408,24 @@ the topic of the offending option where it has one, with exit code 2:
   '../tempore --help arduino'.
   [2]
   $ ../tempore --bind bindings.py ../examples/basics/nat.tpe
-  ../tempore: option '--bind' requires '--emit-opentrons'.
+  ../tempore: option '--bind' requires '--emit-opentrons' or '--emit-opentrons-abstract-machine'.
+  See '../tempore --help' and '../tempore --help opentrons'.
+  [2]
+  $ ../tempore --emit-opentrons p.py --emit-opentrons-abstract-machine q.py ../examples/basics/nat.tpe
+  ../tempore: option '--emit-opentrons-abstract-machine' cannot be used with '--emit-opentrons'.
+  See '../tempore --help' and '../tempore --help opentrons'.
+  [2]
+  $ ../tempore --emit-arduino d --emit-opentrons-abstract-machine q.py ../examples/basics/nat.tpe
+  ../tempore: option '--emit-arduino' cannot be used with '--emit-opentrons-abstract-machine'.
+  See '../tempore --help', '../tempore --help opentrons' and
+  '../tempore --help arduino'.
+  [2]
+  $ ../tempore --emit-opentrons-abstract-machine q.py --timeline ../examples/basics/nat.tpe
+  ../tempore: option '--timeline' cannot be used with '--emit-opentrons-abstract-machine'.
+  See '../tempore --help' and '../tempore --help opentrons'.
+  [2]
+  $ ../tempore --emit-opentrons-abstract-machine q.py --simulate ../examples/basics/nat.tpe
+  ../tempore: option '--simulate' requires '--bind'.
   See '../tempore --help' and '../tempore --help opentrons'.
   [2]
   $ ../tempore --emit-arduino d --emit-opentrons p.py ../examples/basics/nat.tpe

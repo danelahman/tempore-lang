@@ -37,6 +37,17 @@ let () =
       if e.backend <> "opentrons" || e.settings <> [] then
         fail "six fields: backend %s" e.backend
   | None -> fail "six fields: not an example");
+  (* six fields: a backend followed by further backends *)
+  (match
+     example
+       "G | T | time-interval | a.tpe | D. | opentrons \
+        opentrons-abstract-machine"
+   with
+  | Some e ->
+      if e.backend <> "opentrons" || e.also <> [ "opentrons-abstract-machine" ]
+      then fail "further backends: backend %s" e.backend
+      else ignore (ExampleIndex.checked e)
+  | None -> fail "further backends: not an example");
   (* seven fields: settings separated by blanks *)
   (match
      example
@@ -84,6 +95,9 @@ let () =
       "G | T | time-interval | a.tpe | D. | opentrons | colour=red";
       "G | T | time-interval | a.tpe | D. | opentrons | robot=ot3";
       "G | T | time-interval | a.tpe | D. | interpreter | binding=b.py";
+      "G | T | time-interval | a.tpe | D. | opentrons no-such-backend";
+      "G | T | time-interval | a.tpe | D. | opentrons interpreter | \
+       binding=b.py";
     ];
   (* the example index of the repository *)
   let root = Filename.concat (Sys.getcwd ()) "../../.." in
@@ -98,6 +112,7 @@ let () =
    ("interpreter", "examples/introduction/sensor_reading.tpe");
    ("arduino", "examples/arduino/bala2/balance.tpe");
    ("opentrons", "examples/opentrons/elisa.tpe");
+   ("opentrons-abstract-machine", "examples/opentrons/elisa.tpe");
   ] ->
       ()
   | _ -> fail "the defaults of the example index are not those expected");
@@ -128,6 +143,19 @@ let () =
             fail "the binding file %s of %s does not exist" path e.path
       | None -> fail "the Opentrons example %s has no binding file" e.path)
     opentrons;
+  (* the backend of the abstract machine lists the Opentrons examples and one
+     example of general handlers *)
+  let machine =
+    List.filter
+      (fun (e : ExampleIndex.entry) ->
+        List.mem "opentrons-abstract-machine" e.also)
+      entries
+  in
+  if
+    List.map (fun (e : ExampleIndex.entry) -> e.path) machine
+    <> "examples/handlers/lower_bound.tpe"
+       :: List.map (fun (e : ExampleIndex.entry) -> e.path) opentrons
+  then fail "the examples of the backend of the abstract machine";
   if
     not
       (List.for_all

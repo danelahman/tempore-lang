@@ -31,18 +31,24 @@ let edit_update edit_model = function
       and after = String.sub source stop (String.length source - stop) in
       { edit_model with unparsed_code = before ^ indentation ^ after }
   | LoadExample (group, e) ->
-      (* Loading an example selects its grades, its resource grades and its
-         backend, its settings replacing those of the backend. *)
+      (* Loading an example selects its grades, its resource grades and one of
+         its backends, the selected one if the example lists it and else its
+         first, its settings replacing those of that backend. *)
+      let backend =
+        if List.mem edit_model.selected_backend e.also then
+          edit_model.selected_backend
+        else e.backend
+      in
       {
         edit_model with
         unparsed_code = e.source;
         selected_grades = e.grade;
         selected_resources = e.resources;
         selected_example = Some (group, e.title);
-        selected_backend = e.backend;
+        selected_backend = backend;
         backend_settings =
-          (e.backend, e.settings)
-          :: List.remove_assoc e.backend edit_model.backend_settings;
+          (backend, e.settings)
+          :: List.remove_assoc backend edit_model.backend_settings;
       }
   | SelectGrades name ->
       {
@@ -1072,7 +1078,13 @@ let rec edited model edit_msg =
   match edit_msg with
   | SelectBackend key -> (
       match default_example key with
-      | Some (group, e) -> edited model (LoadExample (group, e))
+      | Some (group, e) ->
+          edited
+            {
+              model with
+              edit_model = { model.edit_model with selected_backend = key };
+            }
+            (LoadExample (group, e))
       | None ->
           let model =
             { model with edit_model = edit_update model.edit_model edit_msg }

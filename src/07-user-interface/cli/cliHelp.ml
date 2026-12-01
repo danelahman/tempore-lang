@@ -67,16 +67,28 @@ let enumerate names =
 (* The option of [e] with the name of its argument. *)
 let label e = if e.metavar = "" then e.key else e.key ^ " " ^ e.metavar
 
+(* The longest label beside which a description starts. *)
+let max_label = 28
+
 (* The column of the descriptions of the options of [entries]: two columns
-   after the longest label, indented by two. *)
+   after the longest label of at most [max_label] characters, indented by
+   two. *)
 let column entries =
-  List.fold_left (fun n e -> max n (String.length (label e))) 0 entries + 4
+  List.fold_left
+    (fun n e ->
+      let l = String.length (label e) in
+      if l <= max_label then max n l else n)
+    0 entries
+  + 4
 
 (* The line of the option [e] with the description [text], filled from
-   [column]. *)
+   [column]; a label that does not fit before [column] stands on a line of its
+   own, the description below it. *)
 let option_line ~column e text =
-  Printf.sprintf "  %-*s%s" (column - 2) (label e)
-    (wrap ~width:help_width ~first:column ~indent:column text)
+  let description = wrap ~width:help_width ~first:column ~indent:column text in
+  if String.length (label e) + 4 > column then
+    Printf.sprintf "  %s\n%s%s" (label e) (String.make column ' ') description
+  else Printf.sprintf "  %-*s%s" (column - 2) (label e) description
 
 (* The heading [title] followed by the lines [lines]. *)
 let heading title lines = String.concat "\n" ((title ^ ":") :: lines)
@@ -242,6 +254,19 @@ let section_notes = function
                   "--time-unit minutes";
                   "--simulate";
                   "examples/opentrons/elisa.tpe";
+                ];
+            };
+            {
+              purpose =
+                "Write lower_bound.tpe, which --emit-opentrons refuses since a \
+                 handler resumes its continuation outside tail position, to \
+                 _opentrons/protocols/lower_bound.py as a Python program run \
+                 by the abstract machine:";
+              command =
+                [
+                  "./tempore --grades time-lower-bound";
+                  "--emit-opentrons-abstract-machine lower_bound.py";
+                  "examples/handlers/lower_bound.tpe";
                 ];
             };
           ];

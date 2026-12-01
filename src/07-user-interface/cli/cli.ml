@@ -35,7 +35,10 @@ type config = {
   typecheck_only : bool;
   grades : string;
   resource_grades : string option;
-  emit_opentrons : string option;
+  emit_opentrons : (string * OpentronsBackend.OpentronsCompiler.t) option;
+      (** the file written by --emit-opentrons or
+          --emit-opentrons-abstract-machine, and the compilation of that option
+      *)
   emit_arduino : string option;
   device : string option;
   packages : string list;
@@ -124,6 +127,7 @@ let parse_args_to_config () =
   and grades = ref Grades.GradeRegistry.default_name
   and resource_grades = ref None
   and emit_opentrons = ref None
+  and emit_machine = ref None
   and emit_arduino = ref None
   and device = ref None
   and packages = ref []
@@ -199,15 +203,22 @@ let parse_args_to_config () =
            doc
            (Arg.String (fun name -> resource_grades := Some name)));
         entry Opentrons "--emit-opentrons" ~metavar:"FILE"
-          ~summary:"Compile the files to Python"
+          ~summary:
+            "Compile the files to Python, direct-style or with general handlers"
           "Typecheck the files and write them, compiled to direct-style \
            Python, to FILE, without running them; the handlers the runs use \
            must be tail-resumptive, and a file name without a directory names \
            a file in _opentrons/protocols"
           (Arg.String (fun filename -> emit_opentrons := Some filename));
+        entry Opentrons "--emit-opentrons-abstract-machine" ~metavar:"FILE"
+          "Write the files as --emit-opentrons does, compiled to effect trees \
+           run by an abstract machine in the written file, which supports \
+           general handlers, in less readable Python"
+          (Arg.String (fun filename -> emit_machine := Some filename));
         entry Opentrons "--bind" ~metavar:"FILE"
-          "With --emit-opentrons, write an Opentrons protocol whose operations \
-           are performed by the functions of the Python binding file FILE"
+          "With either emit option above, write an Opentrons protocol whose \
+           operations are performed by the functions of the Python binding \
+           file FILE"
           (Arg.String (fun filename -> bind := Some filename));
         entry Opentrons "--time-unit" ~metavar:"UNIT"
           "Set the length of a unit of duration of the protocol written with \
@@ -384,7 +395,11 @@ let parse_args_to_config () =
       fail [ option; other ]
         (Printf.sprintf "option '%s' cannot be used with '%s'" option other)
   in
-  requires "--bind" (!bind <> None) "--emit-opentrons" (!emit_opentrons <> None);
+  if !bind <> None && !emit_opentrons = None && !emit_machine = None then
+    fail
+      [ "--bind"; "--emit-opentrons"; "--emit-opentrons-abstract-machine" ]
+      "option '--bind' requires '--emit-opentrons' or \
+       '--emit-opentrons-abstract-machine'";
   requires "--host-runs" !host_runs "--emit-arduino" (!emit_arduino <> None);
   requires "--device" (!device <> None) "--emit-arduino" (!emit_arduino <> None);
   requires "--host-simulate" (!host_simulate <> None) "--device"
@@ -414,17 +429,21 @@ let parse_args_to_config () =
   List.iter
     (fun (option, given) -> excludes option given "--device" (!device <> None))
     [ ("--host-runs", !host_runs); ("--package", !packages <> []) ];
-  List.iter
-    (fun (emit, emitting) ->
-      List.iter
-        (fun (option, given) -> excludes option given emit emitting)
-        [
-          ("--timeline", !timeline);
-          ("--timeline-full", !timeline_full);
-          ("--emit-arduino", emit <> "--emit-arduino" && !emit_arduino <> None);
-        ])
+  (* Each emit option excludes the timelines and the emit options after it. *)
+  let rec exclusive = function
+    | [] -> ()
+    | (emit, emitting) :: later ->
+        List.iter
+          (fun (option, given) -> excludes option given emit emitting)
+          (("--timeline", !timeline)
+          :: ("--timeline-full", !timeline_full)
+          :: later);
+        exclusive later
+  in
+  exclusive
     [
       ("--emit-opentrons", !emit_opentrons <> None);
+      ("--emit-opentrons-abstract-machine", !emit_machine <> None);
       ("--emit-arduino", !emit_arduino <> None);
     ];
   List.iter
@@ -447,7 +466,13 @@ let parse_args_to_config () =
     typecheck_only = !typecheck_only;
     grades = !grades;
     resource_grades = !resource_grades;
-    emit_opentrons = !emit_opentrons;
+    emit_opentrons =
+      (match (!emit_opentrons, !emit_machine) with
+      | Some filename, _ ->
+          Some (filename, OpentronsBackend.OpentronsCompiler.direct)
+      | None, Some filename ->
+          Some (filename, OpentronsMachine.MachineCompiler.compiler)
+      | None, None -> None);
     emit_arduino = !emit_arduino;
     device = !device;
     packages = List.rev !packages;
@@ -887,8 +912,8 @@ let emit_arduino config ~directory ~device ~declarations ~definitions
 (* Writes to [filename] the Opentrons protocol of the [commands] of the
    program, with the binding file [binding_name], or reports the errors that
    refuse it. The protocol is named after the last source file. *)
-let emit_protocol config ~filename ~binding_name ~operations ~compound commands
-    =
+let emit_protocol config (compiler : OpentronsBackend.OpentronsCompiler.t)
+    ~filename ~binding_name ~operations ~compound commands =
   let module P = OpentronsBackend.OpentronsProtocol in
   let binding =
     try In_channel.with_open_text binding_name In_channel.input_all
@@ -915,7 +940,8 @@ let emit_protocol config ~filename ~binding_name ~operations ~compound commands
     }
   in
   match
-    P.protocol options ~operations ~compound ~binding_name ~binding commands
+    compiler.protocol options ~operations ~compound ~binding_name ~binding
+      commands
   with
   | Ok (protocol, warnings) ->
       List.iter (fun w -> prerr_endline ("Warning: " ^ w)) warnings;
@@ -1097,10 +1123,10 @@ let run_with (module GS : Grades.GradeSystem.S) config =
       if config.emit_arduino = None then begin
         let device, runs =
           match (config.emit_opentrons, binding) with
-          | Some _, Some binding ->
+          | Some (_, compiler), Some binding ->
               ( true,
-                OpentronsBackend.OpentronsProtocol.performers
-                  ~operations:program.operations ~binding program.commands )
+                compiler.performers ~operations:program.operations ~binding
+                  program.commands )
           | _ -> (false, Performers.runs Performers.Interpreter program.commands)
         in
         Format.printf "=== Performers of the operations of the runs ===@.%t@."
@@ -1108,7 +1134,12 @@ let run_with (module GS : Grades.GradeSystem.S) config =
       end
     end;
     (* loading the files has typechecked every command, the [run]s included *)
-    match (Option.map emit_path config.emit_opentrons, config.bind) with
+    match
+      ( Option.map
+          (fun (name, compiler) -> (emit_path name, compiler))
+          config.emit_opentrons,
+        config.bind )
+    with
     | _ when config.emit_arduino <> None ->
         let effect_of scheme =
           match Loader.TC.function_effect program.loaded.typechecker scheme with
@@ -1126,12 +1157,12 @@ let run_with (module GS : Grades.GradeSystem.S) config =
                (fun (d : Loader.definition) -> (d.variable, effect_of d.scheme))
                program.definitions)
           ~operations:program.operations program.commands
-    | Some filename, None ->
+    | Some (filename, compiler), None ->
         write_file filename
-          (OpentronsBackend.OpentronsEmit.plain_program
-             ~operations:program.operations program.commands)
-    | Some filename, Some binding_name ->
-        emit_protocol config ~filename ~binding_name
+          (compiler.plain_program ~operations:program.operations
+             program.commands)
+    | Some (filename, compiler), Some binding_name ->
+        emit_protocol config compiler ~filename ~binding_name
           ~operations:program.operations ~compound:program.compound_operations
           program.commands
     | None, _ ->

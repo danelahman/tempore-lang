@@ -1,7 +1,6 @@
 module Rational = Grades.Rational
 module Grade = Grades.Grade
 module Protocol = OpentronsBackend.OpentronsProtocol
-module Emit = OpentronsBackend.OpentronsEmit
 
 type input_kind = Text | Choice of string list
 
@@ -182,24 +181,16 @@ let time_unit settings =
   | "hours" -> Rational.of_int 3600
   | _ -> Rational.of_int 1
 
-(* The protocol of [commands], or without a binding file the plain Python
-   program, with the messages of its compilation. *)
-let opentrons_output settings ~operations ~compound ~binding commands =
+(* The protocol of [commands] compiled by [compiler], or without a binding
+   file the plain Python program, with the messages of its compilation, the
+   note [plain] for the plain program. *)
+let opentrons_output (compiler : OpentronsBackend.OpentronsCompiler.t) ~plain
+    settings ~operations ~compound ~binding commands =
   if String.trim binding = "" then
     {
-      code = Some (Emit.plain_program ~operations commands);
+      code = Some (compiler.plain_program ~operations commands);
       language = "python";
-      messages =
-        [
-          {
-            severity = Note;
-            diagnostic = None;
-            text =
-              "Without a binding file, the program is compiled to a Python \
-               program that runs on a virtual clock, its operations performed \
-               by their default implementations.";
-          };
-        ];
+      messages = [ { severity = Note; diagnostic = None; text = plain } ];
     }
   else
     let robot = Protocol.Flex
@@ -215,7 +206,7 @@ let opentrons_output settings ~operations ~compound ~binding commands =
       }
     in
     match
-      Protocol.protocol options ~operations ~compound
+      compiler.protocol options ~operations ~compound
         ~binding_name:"the binding file" ~binding commands
     with
     | Ok (code, warnings) ->
@@ -237,9 +228,12 @@ let opentrons_output settings ~operations ~compound ~binding commands =
               errors;
         }
 
-let opentrons_compile settings ~operations ~compound ~definitions:_ commands =
+let opentrons_compile compiler ~plain settings ~operations ~compound
+    ~definitions:_ commands =
   let binding = opentrons_setting settings "binding" in
-  try opentrons_output settings ~operations ~compound ~binding commands
+  try
+    opentrons_output compiler ~plain settings ~operations ~compound ~binding
+      commands
   with Utils.Error.Error d ->
     {
       code = None;
@@ -266,19 +260,19 @@ let opentrons_observer settings =
     ~title:(Printf.sprintf "Timeline (one time unit = %s)" unit)
     ~expanded:true ()
 
-let opentrons =
+(* The backend [name] of key [key] compiling by [compiler], with the
+   description [description] and the note [plain] of a program compiled
+   without a binding file. *)
+let opentrons_backend ~key ~name ~description ~compiler ~plain =
   {
-    key = "opentrons";
-    name = "Opentrons";
-    description =
-      "Opentrons protocols in direct-style Python, whose handlers must be \
-       tail-resumptive, with monitors of the running times of operations; \
-       interpreter runs record a timeline.";
+    key;
+    name;
+    description;
     inputs = opentrons_inputs;
     compiler =
       Some
         {
-          compile = opentrons_compile;
+          compile = (fun s -> opentrons_compile compiler ~plain s);
           code_name = "Opentrons protocol";
           mark = Pipette;
         };
@@ -286,6 +280,30 @@ let opentrons =
     declarations = no_declarations;
     files = [];
   }
+
+let opentrons =
+  opentrons_backend ~key:"opentrons" ~name:"Opentrons"
+    ~description:
+      "Opentrons protocols in direct-style Python, whose handlers must be \
+       tail-resumptive, with monitors of the running times of operations; \
+       interpreter runs record a timeline."
+    ~compiler:OpentronsBackend.OpentronsCompiler.direct
+    ~plain:
+      "Without a binding file, the program is compiled to a Python program \
+       that runs on a virtual clock, its operations performed by their default \
+       implementations."
+
+let opentrons_machine =
+  opentrons_backend ~key:"opentrons-abstract-machine"
+    ~name:"Opentrons (abstract machine)"
+    ~description:
+      "Opentrons protocols as the Opentrons backend writes them, but with \
+       general handlers, run by an abstract machine in the written file."
+    ~compiler:OpentronsMachine.MachineCompiler.compiler
+    ~plain:
+      "Without a binding file, the program is compiled to a Python program \
+       whose abstract machine runs it on a virtual clock, its operations \
+       performed by their default implementations."
 
 (* Arduino *)
 
@@ -511,7 +529,7 @@ let arduino =
     files = [ (manifest_filename, "manifest") ];
   }
 
-let entries = [ interpreter; arduino; opentrons ]
+let entries = [ interpreter; arduino; opentrons; opentrons_machine ]
 let default = interpreter
 let find key = List.find_opt (fun (entry : entry) -> entry.key = key) entries
 

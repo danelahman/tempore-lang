@@ -678,10 +678,11 @@ The Flex is the only robot.
   >   --bind protocol_bindings.py protocol_ok.tpe 2>&1 | head -1
   ../../tempore: option '--robot': 'ot2' is not one of flex.
 
-The options of protocols require --bind, and --bind requires --emit-opentrons.
+The options of protocols require --bind, and --bind requires --emit-opentrons
+or --emit-opentrons-abstract-machine.
 
   $ ../../tempore --bind protocol_bindings.py protocol_ok.tpe
-  ../../tempore: option '--bind' requires '--emit-opentrons'.
+  ../../tempore: option '--bind' requires '--emit-opentrons' or '--emit-opentrons-abstract-machine'.
   See '../../tempore --help' and '../../tempore --help opentrons'.
   [2]
   $ ../../tempore --emit-opentrons plain.py --robot flex protocol_ok.tpe

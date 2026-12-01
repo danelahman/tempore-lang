@@ -2145,7 +2145,8 @@ let gallery_groups ~backend query =
       match
         List.filter
           (fun (e : Examples_tpe.example) ->
-            e.backend = backend && matches query g.label e)
+            (e.backend = backend || List.mem backend e.also)
+            && matches query g.label e)
           g.examples
       with
       | [] -> None

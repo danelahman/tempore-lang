@@ -28,7 +28,10 @@
 # - description: one sentence, shown on the example's card.
 # - backend: the backend whose gallery lists the example, and which the web
 #   interface switches to when it is loaded (a key of BackendRegistry.entries,
-#   src/07-user-interface/web/registry); interpreter when not given.
+#   src/07-user-interface/web/registry); interpreter when not given. It may be
+#   followed, after blanks, by further backends whose galleries also list the
+#   example with the same settings; loaded from one of their galleries, the
+#   example keeps that backend selected.
 # - settings: the values of inputs of the backend, set when the example is
 #   loaded, separated by blanks, each written key=value; the value of a text
 #   input is the path of the file holding it, relative to this directory.
@@ -47,7 +50,7 @@
 # A group without a summary, or a summary without examples, is an error.
 #
 # A line of two fields, the first the word 'default', names the example the
-# web interface loads when the backend of that example is selected; that of
+# web interface loads when a backend of that example is selected; that of
 # the default backend, interpreter, is also loaded when the page is opened:
 #
 #   default | path
@@ -77,7 +80,7 @@ group | Eternal types | Eternal | Values kept across time must have eternal type
 Eternal types | Eternal and non-eternal types | time-upper-bound | basics/eternal_types.tpe | Base and algebraic types survive a wait, functions and declared non-eternal types do not, and a polymorphic definition keeps the constraint on its type variable.
 
 group | Effect handlers | Handlers | Operations handled by clauses that respect their grades.
-Effect handlers | Lower bounds | time-lower-bound | handlers/lower_bound.tpe | An operation case may resume its continuation once it has waited for at least the operation's grade.
+Effect handlers | Lower bounds | time-lower-bound | handlers/lower_bound.tpe | An operation case may resume its continuation once it has waited for at least the operation's grade. | interpreter opentrons-abstract-machine
 Effect handlers | Upper bounds | time-upper-bound | handlers/upper_bound.tpe | An operation case may resume its continuation at any point up to the operation's grade, or not at all.
 Effect handlers | Nested | time-lower-bound | handlers/nested.tpe | Nested handlers each resume their own continuation, quantifying over one effect variable per level of nesting.
 Effect handlers | Qualified schemes | time-lower-bound | handlers/qualified.tpe | A case's conditions on a function argument become hypotheses of the handler's scheme, one quantified over the continuation's effect, checked at each use.
@@ -130,11 +133,11 @@ CoreS3 Lite | Sprint start system | timed-regex-interval-rational | arduino/star
 CoreS3 Lite | BALA2 controller | timed-regex-interval-rational | arduino/bala2-radio-controller/controller.tpe | The controller of the remote-controlled BALA2, in sessions of Beat, Start eighty times and until the robot confirms, Drive on its latest status from the latest tilt read within 2 ms relative to a neutral tilt boxed to its session, shown by a bubble level, and Stop twenty times, each message under 50 ms after the last. | arduino | manifest=arduino/bala2-radio-controller/controller.device.json bindings=arduino/bala2-radio-controller/bindings.cpp
 
 group | Opentrons protocols | Opentrons | Laboratory protocols compiled to Opentrons Python, their operations performed by binding functions.
-Opentrons protocols | ELISA | time-interval | opentrons/elisa.tpe | An enzyme-linked immunosorbent assay (ELISA) whose coated plate incubates before washing, whose diluted antibody is used within 20 minutes and whose development is stopped within a window. | opentrons | binding=opentrons/elisa_bindings.py time-unit=minutes
-Opentrons protocols | Reagent windows | time-interval | opentrons/reagents.tpe | A tagmentation whose thawed reagents are boxes usable within 30 minutes, passed to a helper polymorphic in the window. | opentrons | binding=opentrons/reagents_bindings.py time-unit=minutes
-Opentrons protocols | Staggered columns | time-interval | opentrons/staggered.tpe | A fixation of the columns of a plate at staggered times, each column's box passed through a recursion and rinsed within its window. | opentrons | binding=opentrons/staggered_bindings.py time-unit=minutes
-Opentrons protocols | Contamination | time-upper-bound-lattice | opentrons/contamination.tpe | A ddPCR plate set-up whose clean tips may enter a clean reagent only while nothing contaminated has been touched since they were picked up, and whose boxed master mix is dispensed within 30 minutes of its preparation. | opentrons | binding=opentrons/contamination_bindings.py time-unit=minutes
-Opentrons protocols | Bead binding | inter-arrival | opentrons/binding.tpe | A bead binding whose beads are resuspended by a mix every 2 to 5 minutes, the wash plate filled between two mixes. | opentrons | binding=opentrons/binding_bindings.py time-unit=minutes
-Opentrons protocols | Enzyme out of the cold | mode-times | opentrons/enzyme.tpe | A reaction set-up on the cold block whose enzyme mix spends at most 30 minutes out of it in total over its rounds of dispensing. | opentrons | binding=opentrons/enzyme_bindings.py time-unit=minutes
-Opentrons protocols | Ethanol washes | timed-regex-interval-rational | opentrons/washes.tpe | A bead clean-up with two or more ethanol washes, each with a fresh tip, an undisturbed binding and air-dry, and no liquid removed with the plate off the magnet. | opentrons | binding=opentrons/washes_bindings.py time-unit=minutes
-Opentrons protocols | Bead clean-up with compound steps | timed-regex-interval-rational | opentrons/cleanup.tpe | A bead clean-up whose binding, ethanol washes and elution are compound operations, performed by a handler through the atomic operations of the robot. | opentrons | binding=opentrons/cleanup_bindings.py time-unit=minutes
+Opentrons protocols | ELISA | time-interval | opentrons/elisa.tpe | An enzyme-linked immunosorbent assay (ELISA) whose coated plate incubates before washing, whose diluted antibody is used within 20 minutes and whose development is stopped within a window. | opentrons opentrons-abstract-machine | binding=opentrons/elisa_bindings.py time-unit=minutes
+Opentrons protocols | Reagent windows | time-interval | opentrons/reagents.tpe | A tagmentation whose thawed reagents are boxes usable within 30 minutes, passed to a helper polymorphic in the window. | opentrons opentrons-abstract-machine | binding=opentrons/reagents_bindings.py time-unit=minutes
+Opentrons protocols | Staggered columns | time-interval | opentrons/staggered.tpe | A fixation of the columns of a plate at staggered times, each column's box passed through a recursion and rinsed within its window. | opentrons opentrons-abstract-machine | binding=opentrons/staggered_bindings.py time-unit=minutes
+Opentrons protocols | Contamination | time-upper-bound-lattice | opentrons/contamination.tpe | A ddPCR plate set-up whose clean tips may enter a clean reagent only while nothing contaminated has been touched since they were picked up, and whose boxed master mix is dispensed within 30 minutes of its preparation. | opentrons opentrons-abstract-machine | binding=opentrons/contamination_bindings.py time-unit=minutes
+Opentrons protocols | Bead binding | inter-arrival | opentrons/binding.tpe | A bead binding whose beads are resuspended by a mix every 2 to 5 minutes, the wash plate filled between two mixes. | opentrons opentrons-abstract-machine | binding=opentrons/binding_bindings.py time-unit=minutes
+Opentrons protocols | Enzyme out of the cold | mode-times | opentrons/enzyme.tpe | A reaction set-up on the cold block whose enzyme mix spends at most 30 minutes out of it in total over its rounds of dispensing. | opentrons opentrons-abstract-machine | binding=opentrons/enzyme_bindings.py time-unit=minutes
+Opentrons protocols | Ethanol washes | timed-regex-interval-rational | opentrons/washes.tpe | A bead clean-up with two or more ethanol washes, each with a fresh tip, an undisturbed binding and air-dry, and no liquid removed with the plate off the magnet. | opentrons opentrons-abstract-machine | binding=opentrons/washes_bindings.py time-unit=minutes
+Opentrons protocols | Bead clean-up with compound steps | timed-regex-interval-rational | opentrons/cleanup.tpe | A bead clean-up whose binding, ethanol washes and elution are compound operations, performed by a handler through the atomic operations of the robot. | opentrons opentrons-abstract-machine | binding=opentrons/cleanup_bindings.py time-unit=minutes

@@ -169,6 +169,20 @@ let () =
 let () =
   if BackendRegistry.default.key <> "interpreter" then fail "default backend";
   if BackendRegistry.find "opentrons" = None then fail "no Opentrons backend";
+  if
+    Option.map
+      (fun (e : BackendRegistry.entry) -> e.name)
+      (BackendRegistry.find "opentrons-abstract-machine")
+    <> Some "Opentrons (abstract machine)"
+  then fail "no Opentrons backend of the abstract machine";
+  if
+    List.map
+      (fun (i : BackendRegistry.input) -> i.key)
+      BackendRegistry.opentrons_machine.inputs
+    <> List.map
+         (fun (i : BackendRegistry.input) -> i.key)
+         BackendRegistry.opentrons.inputs
+  then fail "the inputs of the backend of the abstract machine";
   let inputs = BackendRegistry.opentrons.inputs in
   if BackendRegistry.setting inputs [] "robot" <> "flex" then
     fail "the robot's default";
@@ -265,7 +279,7 @@ let run_example (entry : ExampleIndex.entry) =
         in
         match BackendRegistry.opentrons.observer with
         | None -> fail "the Opentrons backend has no observer"
-        | Some make -> (
+        | Some make ->
             let observer = go (make settings) (B.run program.loaded.backend) in
             let report = Lazy.force observer.report in
             if verbose then begin
@@ -299,26 +313,31 @@ let run_example (entry : ExampleIndex.entry) =
                      String.starts_with ~prefix:"Run 1 returned" note)
                    report.notes)
             then fail "%s: %s" entry.path (String.concat " " report.notes);
-            match BackendRegistry.opentrons.compiler with
-            | None -> fail "the Opentrons backend has no compiler"
-            | Some compiler ->
-                let check name (output : BackendRegistry.compiled) =
-                  if
-                    output.code = None
-                    || List.exists
-                         (fun (m : BackendRegistry.message) ->
-                           m.severity = BackendRegistry.Error)
-                         output.messages
-                  then fail "%s: not compiled %s" entry.path name
-                in
-                check "with its binding"
-                  (compiler.compile settings ~operations
-                     ~compound:program.compound_operations ~definitions:[]
-                     program.commands);
-                check "without a binding"
-                  (compiler.compile [] ~operations
-                     ~compound:program.compound_operations ~definitions:[]
-                     program.commands)))
+            List.iter
+              (fun (backend : BackendRegistry.entry) ->
+                match backend.compiler with
+                | None -> fail "the backend %s has no compiler" backend.key
+                | Some compiler ->
+                    let check name (output : BackendRegistry.compiled) =
+                      if
+                        output.code = None
+                        || List.exists
+                             (fun (m : BackendRegistry.message) ->
+                               m.severity = BackendRegistry.Error)
+                             output.messages
+                      then
+                        fail "%s: not compiled by %s %s" entry.path backend.key
+                          name
+                    in
+                    check "with its binding"
+                      (compiler.compile settings ~operations
+                         ~compound:program.compound_operations ~definitions:[]
+                         program.commands);
+                    check "without a binding"
+                      (compiler.compile [] ~operations
+                         ~compound:program.compound_operations ~definitions:[]
+                         program.commands))
+              [ BackendRegistry.opentrons; BackendRegistry.opentrons_machine ])
 
 (* Programs run by an interpreter *)
 
@@ -994,4 +1013,37 @@ let () =
   in
   if List.length arduino < 2 then fail "the Arduino examples are missing";
   List.iter arduino_example arduino;
+  (* a handler that is not tail-resumptive: refused by the direct-style
+     compilation with its diagnostic, compiled by the abstract machine *)
+  (let module G =
+     (val List.assoc "time-lower-bound" Grades.GradeRegistry.grade_modules
+         : Grade.S)
+   in
+   let module B = WebInterpreter.Make (Grades.GradeSystem.Identity (G)) in
+   let module L = Loader.Loader (B) in
+   let program =
+     L.load_program ~use_stdlib:true
+       [ L.parse_source (read "examples/handlers/lower_bound.tpe") ]
+   in
+   let compile (backend : BackendRegistry.entry) =
+     match backend.compiler with
+     | Some compiler ->
+         Some
+           (compiler.compile [] ~operations:program.operations
+              ~compound:program.compound_operations ~definitions:[]
+              program.commands)
+     | None -> None
+   in
+   (match compile BackendRegistry.opentrons with
+   | Some
+       {
+         code = None;
+         messages = [ { severity = Error; diagnostic = Some _; _ } ];
+         _;
+       } ->
+       ()
+   | _ -> fail "lower_bound.tpe: not refused by the direct-style compilation");
+   match compile BackendRegistry.opentrons_machine with
+   | Some { code = Some _; messages = [ { severity = Note; _ } ]; _ } -> ()
+   | _ -> fail "lower_bound.tpe: not compiled by the abstract machine");
   TestSupport.Failures.finish ()
