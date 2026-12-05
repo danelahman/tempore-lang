@@ -1,5 +1,6 @@
 (* Quantum teleportation over an entangled pair, which is in reach only while
-   the error the gates introduce since its creation is within its budget.
+   the error the gates introduce since its creation is within its budget. 
+   No linear typing in Tempore, just demonstrating error bounds grade algebra.
 
    Run this example with the 'error-bounds' grade algebra, e.g.
 
@@ -10,14 +11,13 @@
      - Top 1: any error
      - Product: addition, saturating at 1 *)
 
-(* A pair is noneternal, so it is kept across operations only inside its
-   box. *)
+(* A pair is noneternal. It is kept across ops. only inside its box. *)
 type qubit = Qubit of int
 noneternal type pair = Pair of int
 
-(* Each operation introduces at most the error of its grade. Entangling
-   creates a pair boxed at '0.01', usable while the operations since its
-   creation introduce an error of at most 0.01. *)
+(* Each operation introduces at most the error of its grade. 
+   Entangling creates a pair boxed at '0.01', usable while the 
+   operations since its creation introduce an error of at most 0.01. *)
 operation Entangle : unit ~> [0.01]pair ! 0.001
 default Entangle () = box 0.01 (Pair 0i)
 
@@ -30,9 +30,9 @@ default CNOT (q, r) = ()
 operation Teleport : pair * qubit ~> unit ! 0.002
 default Teleport (p, q) = ()
 
-(* Correctly accepted by the typechecker: a Hadamard and a CNOT gate introduce
-   0.005 since the entangling, within the budget of the pair; in all,
-   teleported : qubit → (qubit → unit ! 0.008). *)
+(* Correctly accepted by the typechecker: a Hadamard and a CNOT gate 
+   introduce error 0.005 since the entangling, within the budget of the 
+   pair; in all, teleported : qubit → (qubit → unit ! 0.008). *)
 let teleported (a : qubit) (b : qubit) =
   let fresh = perform Entangle () in
   perform H a;
