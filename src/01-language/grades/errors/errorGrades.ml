@@ -10,6 +10,9 @@ module ErrorBounds = struct
   let one = Rational.zero
   let top = Rational.of_int 1
 
+  (* The error introduced by a delay of one time unit. *)
+  let decoherence_rate = Rational.make 1 1000
+
   (** [cap e] is [e], or [1] if [e] exceeds it. *)
   let cap e = if Rational.compare e top <= 0 then e else top
 
@@ -29,6 +32,9 @@ module ErrorBounds = struct
   let commutative = true
   let needs_op_bounds = false
   let duration_ends = Grade.Both_ends
+
+  (* An operation introduces an error, not a duration, so that no grade bounds
+     the duration of a computation. *)
   let duration_bounds _bounds _ = None
   let vacuous _bounds _ = None
   let inhabited bounds e = Grade.inhabited_of vacuous bounds e
@@ -52,8 +58,11 @@ module ErrorBounds = struct
           (describe_lit lit)
 
   let accepts = reads_lit of_lit
-  let of_delay _ = one
-  let of_bounds _ = one
+  let of_delay d = cap (Rational.mul decoherence_rate d)
+
+  let of_bounds (_, hi) =
+    match hi with Closed d | Open d -> of_delay d | Unbounded -> top
+
   let is_atomic _name _ = true
   let show = Rational.show
 

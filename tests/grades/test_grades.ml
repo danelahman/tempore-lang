@@ -5384,7 +5384,8 @@ let energy_products =
       E.needs_op_bounds;
   ]
 
-(* The error bounds: a sum saturating at [1], delays introducing no error. *)
+(* The error bounds: a sum saturating at [1], a delay [d] introducing the error
+   [min(1, d/1000)]. *)
 let error_bound_laws =
   let module E = Grades.ErrorGrades.ErrorBounds in
   let e n d = E.of_lit (Grade.rational_lit (Rational.make n d)) in
@@ -5401,9 +5402,25 @@ let error_bound_laws =
     check "error bounds: order"
       (E.leq bounds (e 1 3) (e 1 2) && not (E.leq bounds (e 1 2) (e 1 3)))
       "1/3 <= 1/2, not 1/2 <= 1/3";
-    check "error bounds: delays introduce no error"
-      (E.equal bounds (E.of_delay (Rational.of_int 5)) E.one)
-      "";
+    expect "error bounds: decoherence rate" Fun.id ~expected:"0.001"
+      (Rational.show E.decoherence_rate);
+    expect "error bounds: a delay of 5" Fun.id ~expected:"0.005"
+      (E.show (E.of_delay (Rational.of_int 5)));
+    expect "error bounds: a fractional delay" Fun.id ~expected:"1/3000"
+      (E.show (E.of_delay (Rational.make 1 3)));
+    expect "error bounds: a delay saturating at 1" Fun.id ~expected:"1"
+      (E.show (E.of_delay (Rational.of_int 2000)));
+    check "error bounds: of_delay monotone"
+      (E.leq bounds
+         (E.of_delay (Rational.of_int 2))
+         (E.of_delay (Rational.of_int 3)))
+      "of_delay 2 <= of_delay 3";
+    expect "error bounds: time shadow of the upper end" Fun.id ~expected:"0.003"
+      (E.show
+         (E.of_bounds
+            (Grade.Closed (Rational.of_int 1), Grade.Open (Rational.of_int 3))));
+    expect "error bounds: time shadow of unbounded bounds" Fun.id ~expected:"1"
+      (E.show (E.of_bounds (Grade.Closed Rational.zero, Grade.Unbounded)));
     expect "error bounds: closure of a positive bound" Fun.id ~expected:"1"
       (match E.plus (e 1 1000) with Some c -> E.show c | None -> "None");
     expect "error bounds: closure of the unit" Fun.id ~expected:"0"

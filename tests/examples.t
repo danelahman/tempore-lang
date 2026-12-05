@@ -577,7 +577,8 @@ tests show those runs in detail.
   === Run 2 ===
   return ()
   State: [
-    { resource_0 ↦ Pair 0i ! 0.01 }
+    { resource_0 ↦ Pair 0i ! 0.01 },
+    0.002
   ]
   
   === Run 3 ===

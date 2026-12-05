@@ -1889,12 +1889,16 @@ it names none:
   
   === Run 2 ===
   return true
-  State: []
+  State: [
+    0.1,
+    0.0005
+  ]
   
   === Run 3 ===
   return 7
   State: [
-    { resource_0 ↦ 7 ! 0.5 }
+    { resource_0 ↦ 7 ! 0.51 },
+    0.003
   ]
   
   === Run 4 ===
@@ -1958,6 +1962,20 @@ it names none:
                                            ^^^^^^^^^^^^^^^
     grade `0.25` accumulates here (operation `Gate`)
     Note: the resource inequality `0.5 <= 0.25` does not hold
+  
+  File "error_bounds_reject.tpe", lines 40-41, characters 2-3:
+  40 |   unbox x as n in
+         ^^^^^^^^^^^^^^^
+  Typing error: Variable `x` is unboxed with grade `0.3` accumulated since it was bound, which is not below its box grade `0.25`
+    File "error_bounds_reject.tpe", line 38, characters 16-17:
+    38 |   box 0.25 7 as x in
+                         ^
+    `x` is bound here
+    File "error_bounds_reject.tpe", line 39, characters 2-11:
+    39 |   delay 300;
+           ^^^^^^^^^
+    grade `0.3` accumulates here (delay)
+    Note: the resource inequality `0.3 <= 0.25` does not hold
   ======================================================================
   error_earliest_failure.tpe
   ======================================================================

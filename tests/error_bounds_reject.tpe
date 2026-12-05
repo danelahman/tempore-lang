@@ -32,3 +32,10 @@ let twice () =
   handler
   | x -> x
   | Gate () k -> perform Gate (); perform Gate (); continue k with ()
+
+(* Rejected: a delay of 300 introduces 0.3, more than the box allows. *)
+let stale () =
+  box 0.25 7 as x in
+  delay 300;
+  unbox x as n in
+  n

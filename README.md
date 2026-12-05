@@ -1172,8 +1172,10 @@ and [`at_least_counts/rinses.tpe`](examples/at_least_counts/rinses.tpe).
 - `error-bounds`: at most an error `e`, a rational between `0` and `1`
   written as a number, such as `0.001` or `1/8`, as for the gates of a
   quantum device; sequencing adds the errors, saturating at `1`, the top, and
-  the order is `<=`. Delays are rational and introduce no error, and the
-  closure of a positive bound is `1`.
+  the order is `<=`. Delays are rational, and a delay `d` introduces the error
+  `min(1, d/1000)`, as an idle resource decoheres with a coherence time of
+  1000 time units; this bounds the error `1 - exp(-d/1000)` of an exponential
+  decay. The closure of a positive bound is `1`.
 
 See [`error_bounds/teleportation.tpe`](examples/error_bounds/teleportation.tpe).
 

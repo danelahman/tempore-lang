@@ -102,7 +102,7 @@ let expected_rejections =
     ("tests/continuation_nested_twice_reject_upper.tpe", [ 12 ]);
     ("tests/continuation_twice_reject_upper.tpe", [ 11 ]);
     ("tests/at_most_counts_reject.tpe", [ 11; 18; 23; 31 ]);
-    ("tests/error_bounds_reject.tpe", [ 10; 16; 27; 30 ]);
+    ("tests/error_bounds_reject.tpe", [ 10; 16; 27; 30; 37 ]);
     ("tests/default_reject_bounds.tpe", [ 7 ]);
     ("tests/rational_time_intervals_reject.tpe", [ 10 ]);
     ("tests/rational_time_intervals_reject_within.tpe", [ 10 ]);

@@ -634,7 +634,7 @@ let entries =
       (module ErrorGrades.ErrorBounds)
       errors "Error bounds"
       "At most an error e, a rational between 0 and 1, such as 0.001; \
-       sequencing adds the errors up to 1, and delays introduce none.";
+       sequencing adds the errors up to 1, and a delay d introduces d/1000.";
     entry
       (module InterArrivalGrades)
       inter_arrival "Inter-arrival grades"

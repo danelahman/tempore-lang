@@ -1,12 +1,14 @@
 (* Quantum teleportation over an entangled pair, which is in reach only while
-   the error the gates introduce since its creation is within its budget. 
+   the error the gates and the waits introduce since its creation is within
+   its budget. 
    No linear typing in Tempore, just demonstrating error bounds grade algebra.
 
    Run this example with the 'error-bounds' grade algebra, e.g.
 
      ./tempore --grades error-bounds examples/error_bounds/teleportation.tpe
 
-   Grades e: an error of at most e, a rational between 0 and 1
+   Grades e: an error of at most e, a rational between 0 and 1, a delay d
+   introducing d/1000
      - Unit 0: no error, the least grade
      - Top 1: any error
      - Product: addition, saturating at 1 *)
@@ -15,9 +17,10 @@
 type qubit = Qubit of int
 noneternal type pair = Pair of int
 
-(* Each operation introduces at most the error of its grade. 
-   Entangling creates a pair boxed at '0.01', usable while the 
-   operations since its creation introduce an error of at most 0.01. *)
+(* Each operation introduces at most the error of its grade, and a delay d
+   the error d/1000. Entangling creates a pair boxed at '0.01', usable while
+   the operations and delays since its creation introduce an error of at most
+   0.01. *)
 operation Entangle : unit ~> [0.01]pair ! 0.001
 default Entangle () = box 0.01 (Pair 0i)
 
@@ -40,13 +43,14 @@ let teleported (a : qubit) (b : qubit) =
   unbox fresh as pair in
   perform Teleport (pair, b)
 
-(* Correctly accepted by the typechecker: a delay introduces no error, however
-   long, so the pair is still in reach after waiting for the classical bits. *)
+(* Correctly accepted by the typechecker: waiting 2 time units for the
+   classical bits introduces 0.002, so that the gates and the wait introduce
+   0.007 since the entangling, within the budget of the pair. *)
 let waited (a : qubit) (b : qubit) =
   let fresh = perform Entangle () in
   perform H a;
   perform CNOT (a, b);
-  delay 1000;
+  delay 2;
   unbox fresh as pair in
   perform Teleport (pair, b)
 
@@ -73,6 +77,25 @@ let repeated (a : qubit) (b : qubit) =
   perform CNOT (a, b);
   perform CNOT (a, b);
   perform CNOT (a, b);
+  unbox fresh as pair in
+  perform Teleport (pair, b)
+*)
+
+(* Correctly rejected by the typechecker: waiting 10 time units introduces
+   0.01, so that the gates and the wait introduce 0.015 since the entangling,
+   over the budget of the pair:
+
+     Typing error: Variable `fresh` is unboxed with grade `0.015` accumulated
+       since it was bound, which is not below its box grade `0.01`
+       ...
+       Note: the resource inequality `0.015 <= 0.01` does not hold
+*)
+(*
+let waited_long (a : qubit) (b : qubit) =
+  let fresh = perform Entangle () in
+  perform H a;
+  perform CNOT (a, b);
+  delay 10;
   unbox fresh as pair in
   perform Teleport (pair, b)
 *)
