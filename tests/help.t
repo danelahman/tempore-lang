@@ -134,6 +134,8 @@ standard output with exit code 0.
       at-most-counts                             At-most counts
       at-least-counts                            At-least counts
       at-least-counts-with-top                   At-least counts with a top
+    Error bounds:
+      error-bounds                               Error bounds
     Inter-arrival grades:
       inter-arrival                              Inter-arrival grades
   

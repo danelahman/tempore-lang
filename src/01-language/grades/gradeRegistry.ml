@@ -42,6 +42,7 @@ let semidirect = ("Semidirect products", "Semidirect")
 let modes = ("Mode grades", "Modes")
 let energy = ("Time with an energy budget", "Energy")
 let counts = ("Counts", "Counts")
+let errors = ("Error bounds", "Error bounds")
 let inter_arrival = ("Inter-arrival grades", "Inter-arrival")
 
 let entry ?(visibility = Everywhere) ?implementation ?over_lattice
@@ -629,6 +630,11 @@ let entries =
       counts "At-least counts with a top"
       "At least n calls of each operation, by name, as in the at-least counts, \
        and a greatest grade ⊤ above them, absorbing products and joins.";
+    entry
+      (module ErrorGrades.ErrorBounds)
+      errors "Error bounds"
+      "At most an error e, a rational between 0 and 1, such as 0.001; \
+       sequencing adds the errors up to 1, and delays introduce none.";
     entry
       (module InterArrivalGrades)
       inter_arrival "Inter-arrival grades"

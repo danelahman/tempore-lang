@@ -8,8 +8,8 @@
    grades on all their elements, the declared grade lattices, the duration
    bounds, the timed regex grades, the closures of the timed regex grades, of
    the regular trace languages, of the finite run sets and of the inter-arrival
-   grades, the time with an energy budget, and the laws of the morphisms of the
-   registered grade systems. *)
+   grades, the time with an energy budget, the error bounds, and the laws of
+   the morphisms of the registered grade systems. *)
 
 module Grade = Grades.Grade
 module TimeGrades = Grades.TimeGrades
@@ -292,6 +292,8 @@ let at_least_counts = (module Grades.CountGrades.AtLeast : Grade.S)
 
 let time_upper_energy =
   (module Grades.EnergyGrades.TimeUpperBoundEnergy : Grade.S)
+
+let error_bounds = (module Grades.ErrorGrades.ErrorBounds : Grade.S)
 
 let mode_switch_costs =
   (module Grades.ModeSwitchCostGrades.ModeSwitchCosts : Grade.S)
@@ -723,6 +725,21 @@ let literals =
     rejects "negative energy" time_upper_energy
       (Tuple [ Int 5; Int (-1) ])
       "in the second component (`energy`), grades must be non-negative";
+    reads "decimal" error_bounds (Rat (Rational.make 1 1000)) "0.001";
+    reads "quotient" error_bounds (Rat (Rational.make 1 3)) "1/3";
+    reads "zero" error_bounds (Int 0) "0";
+    reads "one" error_bounds (Int 1) "1";
+    reads "top" error_bounds Top "1";
+    rejects "above one" error_bounds
+      (Rat (Rational.make 3 2))
+      "grades must be at most 1";
+    rejects "negative" error_bounds
+      (Rat (Rational.make (-1) 2))
+      "grades must be non-negative";
+    rejects "infinity" error_bounds Inf "not `∞`";
+    rejects "interval" error_bounds
+      (Interval (Closed (Int 0), Closed (Rat (Rational.make 1 2))))
+      "not intervals";
     reads "cost in every mode" mode_switch_costs (Int 3) "3";
     reads "transition" mode_switch_costs
       (Tuple [ Name "Off"; Name "On"; Int 2 ])
@@ -1391,6 +1408,7 @@ let registry =
           "time-interval-lattice";
           "flow-sensitive-levels";
           "mode-times";
+          "error-bounds";
           "inter-arrival";
         ]
       (GradeRegistry.accepting_delay (Grade.Rat (Rational.make 1 2)));
@@ -1820,6 +1838,22 @@ module Rational_interval_conditions =
             coarse
     end)
 
+(* The error bounds at random rationals with denominators up to 8 in
+   [[0, 1]], against the rationals with denominators up to 48 there. *)
+module Error_conditions =
+  Conditions
+    (Grades.ErrorGrades.ErrorBounds)
+    (struct
+      let constant st =
+        let d = 1 + Random.State.int st 8 in
+        Rational.make (Random.State.int st (d + 1)) d
+
+      let values =
+        List.filter
+          (fun q -> Rational.compare q (Rational.of_int 1) <= 0)
+          rational_values
+    end)
+
 (* [1·j ≾ 1 ⊔ jᵏ], which fails exactly for [j] in [(0, 1/(k-1))]. *)
 let power_condition k =
   let open Rational_upper_conditions in
@@ -2159,6 +2193,7 @@ let witnesses =
     Rational_lower_conditions.complete ~count:1000;
     Rational_upper_conditions.complete ~count:1000;
     Rational_interval_conditions.complete ~count:500;
+    Error_conditions.complete ~count:2000;
     all "time-upper-bound-rational: 1·j ≾ 1 ⊔ jᵏ refuted at a witness"
       string_of_int
       (fun k ->
@@ -2228,6 +2263,8 @@ let witnesses =
       "";
     expect "witnesses: time and energy complete" Fun.id ~expected:"complete"
       (completeness time_upper_energy);
+    expect "witnesses: error bounds complete" Fun.id ~expected:"complete"
+      (completeness error_bounds);
   ]
 
 (* ------------------------------------------------------------------ *)
@@ -2268,6 +2305,7 @@ type family =
   | Counts
   | Lower_counts
   | Energy
+  | Error_bounds
   | Inter_arrival
 
 (* [family name] is the family of the registered grade [name], if known. *)
@@ -2291,6 +2329,7 @@ let family name =
   | "at-most-counts" -> Some Counts
   | "at-least-counts" | "at-least-counts-with-top" -> Some Lower_counts
   | "time-upper-bound-energy" -> Some Energy
+  | "error-bounds" -> Some Error_bounds
   | "inter-arrival" -> Some Inter_arrival
   | "finite-run-sets" -> Some Inclusion_traces
   | "finite-run-sets-rational" -> Some Rational_inclusion_traces
@@ -2329,7 +2368,8 @@ let letter_c = Grade.Letter "C"
    operations; partial operations, changes of mode, traces stuck at a cost,
    round trips and the modes not named; operations of modes and specifications
    of the times in modes with totals; counts of several operations, of the
-   others, [0] and [∞]; pairs of time and energy bounds; and occurrences,
+   others, [0] and [∞]; pairs of time and energy bounds; error bounds from [0]
+   to [1]; and occurrences,
    delays, intervals of delays and
    specifications of inter-arrival bounds, of one operation and of several with a total
    duration. *)
@@ -2650,6 +2690,8 @@ let cover =
         pair (Interval (Closed (Int 0), Open (Int 3))) (Int 1);
         pair (Int 0) (Int 0);
       ]
+  | Error_bounds ->
+      [ Int 0; rat 1 1000; rat 1 8; rat 1 3; rat 1 2; rat 3 4; Int 1; Top ]
   | Inter_arrival ->
       let gaps lo hi = closed (Int lo) (Int hi) in
       [
@@ -2872,6 +2914,9 @@ let random family st =
   | Energy ->
       let bound () = pick st [ Int (int 6); Inf ] in
       pair (bound ()) (bound ())
+  | Error_bounds ->
+      let d = 1 + int 8 in
+      rat (int (d + 1)) d
   | Inter_arrival -> (
       let interval () =
         let lo = int 4 in
@@ -5339,6 +5384,36 @@ let energy_products =
       E.needs_op_bounds;
   ]
 
+(* The error bounds: a sum saturating at [1], delays introducing no error. *)
+let error_bound_laws =
+  let module E = Grades.ErrorGrades.ErrorBounds in
+  let e n d = E.of_lit (Grade.rational_lit (Rational.make n d)) in
+  [
+    expect "error bounds: product" Fun.id ~expected:"0.005"
+      (E.show (E.mul (e 1 1000) (e 4 1000)));
+    expect "error bounds: product saturating at 1" Fun.id ~expected:"1"
+      (E.show (E.mul (e 3 4) (e 1 2)));
+    check "error bounds: the top absorbs products"
+      (E.is_top bounds (E.mul E.top (e 1 8)))
+      "1 · 1/8 = 1";
+    expect "error bounds: join" Fun.id ~expected:"0.5"
+      (E.show (E.join (e 1 2) (e 1 3)));
+    check "error bounds: order"
+      (E.leq bounds (e 1 3) (e 1 2) && not (E.leq bounds (e 1 2) (e 1 3)))
+      "1/3 <= 1/2, not 1/2 <= 1/3";
+    check "error bounds: delays introduce no error"
+      (E.equal bounds (E.of_delay (Rational.of_int 5)) E.one)
+      "";
+    expect "error bounds: closure of a positive bound" Fun.id ~expected:"1"
+      (match E.plus (e 1 1000) with Some c -> E.show c | None -> "None");
+    expect "error bounds: closure of the unit" Fun.id ~expected:"0"
+      (match E.plus E.one with Some c -> E.show c | None -> "None");
+    check "error bounds: no durations"
+      (Option.is_none (E.duration_bounds bounds (e 1 2)))
+      "";
+    expect "error bounds: unit least" show_bool ~expected:true E.unit_least;
+  ]
+
 (* The flow-sensitive grades print [⊤] for the top alone. *)
 let flow_tops =
   let module F = LatticeGrades.FlowSensitiveLevels in
@@ -5363,7 +5438,7 @@ let () =
     @ duration_bounds @ mode_time_laws @ timed_regex_laws @ timed_regex_overflow
     @ timed_regex_star @ timed_regex_star_reference @ timed_regex_closures
     @ regular_trace_closures @ finite_run_set_closures @ inter_arrival_closures
-    @ energy_products @ system_laws
+    @ energy_products @ error_bound_laws @ system_laws
   in
   let failures = List.filter (fun c -> not c.passed) checks in
   List.iter (Printf.printf "note: %s\n") registered_notes;

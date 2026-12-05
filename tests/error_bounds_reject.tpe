@@ -1,0 +1,34 @@
+(* Run this test with the 'error-bounds' grade algebra, e.g.
+
+     ./tempore --grades error-bounds tests/error_bounds_reject.tpe
+
+   Error bounds: rejected programs. *)
+
+operation Gate : unit ~> unit ! 0.25
+
+(* Rejected: three gates introduce 0.75. *)
+let three () : unit ! 0.5 =
+  perform Gate ();
+  perform Gate ();
+  perform Gate ()
+
+(* Rejected: the box allows one gate since boxing. *)
+let boxed () =
+  box 0.25 7 as x in
+  perform Gate ();
+  perform Gate ();
+  unbox x as n in
+  n
+
+(* Rejected: the grade of a recursive function performing a gate is 1. *)
+let rec loop (n : nat) : unit ! 'e =
+  match n with 0 -> () | m + 1 -> (perform Gate (); loop m)
+
+let bounded () : unit ! 0.75 = loop 2
+
+(* Rejected: a handler may not perform two gates for one. *)
+let twice () =
+  handle perform Gate () with
+  handler
+  | x -> x
+  | Gate () k -> perform Gate (); perform Gate (); continue k with ()

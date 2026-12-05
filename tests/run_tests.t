@@ -1828,7 +1828,7 @@ it names none:
   File "delay_reject_fraction.tpe", line 8, characters 20-23:
   8 | let wait () = delay 0.5
                           ^^^
-  Syntax error: In the `time-upper-bound` grade algebra, delays are whole numbers of time steps; did you mean to use one of the `time-lower-bound-rational`, `time-upper-bound-rational`, `time-interval-rational`, `finite-run-sets-rational`, `banked-traces-lower-bound-rational`, `banked-traces-upper-bound-rational`, `banked-traces-interval-rational`, `regular-trace-languages-rational-symbolic`, `banked-regex-lower-bound-rational-symbolic`, `banked-regex-upper-bound-rational-symbolic`, `banked-regex-interval-rational-symbolic`, `timed-regex-lower-bound-rational`, `timed-regex-upper-bound-rational`, `timed-regex-interval-rational`, `timed-regex-finite-lower-bound-rational`, `timed-regex-finite-upper-bound-rational`, `timed-regex-finite-interval-rational`, `lattice`, `time-interval-lattice`, `flow-sensitive-levels`, `mode-times` or `inter-arrival` grade algebras?
+  Syntax error: In the `time-upper-bound` grade algebra, delays are whole numbers of time steps; did you mean to use one of the `time-lower-bound-rational`, `time-upper-bound-rational`, `time-interval-rational`, `finite-run-sets-rational`, `banked-traces-lower-bound-rational`, `banked-traces-upper-bound-rational`, `banked-traces-interval-rational`, `regular-trace-languages-rational-symbolic`, `banked-regex-lower-bound-rational-symbolic`, `banked-regex-upper-bound-rational-symbolic`, `banked-regex-interval-rational-symbolic`, `timed-regex-lower-bound-rational`, `timed-regex-upper-bound-rational`, `timed-regex-interval-rational`, `timed-regex-finite-lower-bound-rational`, `timed-regex-finite-upper-bound-rational`, `timed-regex-finite-interval-rational`, `lattice`, `time-interval-lattice`, `flow-sensitive-levels`, `mode-times`, `error-bounds` or `inter-arrival` grade algebras?
   ======================================================================
   delay_reject_negative.tpe
   ======================================================================
@@ -1880,6 +1880,84 @@ it names none:
                   ^^^^^^^^^^^^^^^^^^^
     `nat` was inferred here
     Note: while matching `nat → nat` against `string → α ! ε₀`
+  ======================================================================
+  error_bounds.tpe
+  ======================================================================
+  === Run 1 ===
+  return ()
+  State: []
+  
+  === Run 2 ===
+  return true
+  State: []
+  
+  === Run 3 ===
+  return 7
+  State: [
+    { resource_0 ↦ 7 ! 0.5 }
+  ]
+  
+  === Run 4 ===
+  return ()
+  State: []
+  
+  ======================================================================
+  error_bounds_reject.tpe
+  ======================================================================
+  File "error_bounds_reject.tpe", lines 10-13, characters 13-17:
+  10 | let three () : unit ! 0.5 =
+                    ^^^^^^^^^^^^^^
+  Typing error: This function's body has grade `0.75`, which does not match its annotated grade `0.5`
+    Note: the effect inequality `0.75 <= 0.5` does not hold
+  
+  File "error_bounds_reject.tpe", lines 20-21, characters 2-3:
+  20 |   unbox x as n in
+         ^^^^^^^^^^^^^^^
+  Typing error: Variable `x` is unboxed with grade `0.5` accumulated since it was bound, which is not below its box grade `0.25`
+    File "error_bounds_reject.tpe", line 17, characters 16-17:
+    17 |   box 0.25 7 as x in
+                         ^
+    `x` is bound here
+    File "error_bounds_reject.tpe", line 18, characters 2-17:
+    18 |   perform Gate ();
+           ^^^^^^^^^^^^^^^
+    grade `0.25` accumulates here (operation `Gate`)
+    File "error_bounds_reject.tpe", line 19, characters 2-17:
+    19 |   perform Gate ();
+           ^^^^^^^^^^^^^^^
+    grade `0.25` accumulates here (operation `Gate`)
+    Note: the resource inequality `0.5 <= 0.25` does not hold
+  
+  File "error_bounds_reject.tpe", line 27, characters 31-35:
+  27 | let bounded () : unit ! 0.75 = loop 2
+                                      ^^^^
+  Typing error: The effect inequality `1 <= 0.75` does not hold
+    File "error_bounds_reject.tpe", lines 24-25, characters 0-59:
+    24 | let rec loop (n : nat) : unit ! 'e =
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    `loop` is defined here
+    File "error_bounds_reject.tpe", line 27, characters 15-37:
+    27 | let bounded () : unit ! 0.75 = loop 2
+                        ^^^^^^^^^^^^^^^^^^^^^^
+    the inequality goes through the annotation here
+  
+  File "error_bounds_reject.tpe", line 34, characters 51-69:
+  34 |   | Gate () k -> perform Gate (); perform Gate (); continue k with ()
+                                                          ^^^^^^^^^^^^^^^^^^
+  Typing error: Variable `k` is unboxed with grade `0.5` accumulated since it was bound, which is not below its box grade `0.25`
+    File "error_bounds_reject.tpe", line 34, characters 12-13:
+    34 |   | Gate () k -> perform Gate (); perform Gate (); continue k with ()
+                     ^
+    `k` is bound here
+    File "error_bounds_reject.tpe", line 34, characters 17-32:
+    34 |   | Gate () k -> perform Gate (); perform Gate (); continue k with ()
+                          ^^^^^^^^^^^^^^^
+    grade `0.25` accumulates here (operation `Gate`)
+    File "error_bounds_reject.tpe", line 34, characters 34-49:
+    34 |   | Gate () k -> perform Gate (); perform Gate (); continue k with ()
+                                           ^^^^^^^^^^^^^^^
+    grade `0.25` accumulates here (operation `Gate`)
+    Note: the resource inequality `0.5 <= 0.25` does not hold
   ======================================================================
   error_earliest_failure.tpe
   ======================================================================
@@ -3643,6 +3721,13 @@ it names none:
   9 | let claim () = box {Read & Write} 1
                          ^^^^^^^^^^^^^^
   Syntax error: In the `regular-trace-languages-symbolic` grade algebra, this regular expression denotes the empty language, but grades are non-empty
+  ======================================================================
+  literals_reject_error_bounds.tpe
+  ======================================================================
+  File "literals_reject_error_bounds.tpe", line 7, characters 19-22:
+  7 | let claim () = box 1.5 1
+                         ^^^
+  Syntax error: In the `error-bounds` grade algebra, grades must be at most 1; did you mean to use one of the `time-lower-bound-rational`, `time-upper-bound-rational`, `finite-run-sets-rational`, `banked-traces-lower-bound-rational`, `banked-traces-upper-bound-rational`, `banked-traces-interval-rational`, `regular-trace-languages-rational-symbolic`, `banked-regex-lower-bound-rational-symbolic`, `banked-regex-upper-bound-rational-symbolic`, `banked-regex-interval-rational-symbolic`, `timed-regex-lower-bound-rational`, `timed-regex-upper-bound-rational`, `timed-regex-interval-rational`, `timed-regex-finite-lower-bound-rational`, `timed-regex-finite-upper-bound-rational`, `timed-regex-finite-interval-rational`, `mode-times` or `inter-arrival` grade algebras?
   ======================================================================
   literals_reject_flow.tpe
   ======================================================================

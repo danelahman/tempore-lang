@@ -1,0 +1,114 @@
+(* Quantum teleportation over an entangled pair, which is in reach only while
+   the error the gates introduce since its creation is within its budget.
+
+   Run this example with the 'error-bounds' grade algebra, e.g.
+
+     ./tempore --grades error-bounds examples/error_bounds/teleportation.tpe
+
+   Grades e: an error of at most e, a rational between 0 and 1
+     - Unit 0: no error, the least grade
+     - Top 1: any error
+     - Product: addition, saturating at 1 *)
+
+(* A pair is noneternal, so it is kept across operations only inside its
+   box. *)
+type qubit = Qubit of int
+noneternal type pair = Pair of int
+
+(* Each operation introduces at most the error of its grade. Entangling
+   creates a pair boxed at '0.01', usable while the operations since its
+   creation introduce an error of at most 0.01. *)
+operation Entangle : unit ~> [0.01]pair ! 0.001
+default Entangle () = box 0.01 (Pair 0i)
+
+operation H : qubit ~> unit ! 0.001
+default H q = ()
+
+operation CNOT : qubit * qubit ~> unit ! 0.004
+default CNOT (q, r) = ()
+
+operation Teleport : pair * qubit ~> unit ! 0.002
+default Teleport (p, q) = ()
+
+(* Correctly accepted by the typechecker: a Hadamard and a CNOT gate introduce
+   0.005 since the entangling, within the budget of the pair; in all,
+   teleported : qubit → (qubit → unit ! 0.008). *)
+let teleported (a : qubit) (b : qubit) =
+  let fresh = perform Entangle () in
+  perform H a;
+  perform CNOT (a, b);
+  unbox fresh as pair in
+  perform Teleport (pair, b)
+
+(* Correctly accepted by the typechecker: a delay introduces no error, however
+   long, so the pair is still in reach after waiting for the classical bits. *)
+let waited (a : qubit) (b : qubit) =
+  let fresh = perform Entangle () in
+  perform H a;
+  perform CNOT (a, b);
+  delay 1000;
+  unbox fresh as pair in
+  perform Teleport (pair, b)
+
+(* Correctly accepted by the typechecker: the grade e of a loop of Hadamard
+   gates satisfies 0.001 · e <= e, which holds only at 1, as the sum saturates
+   at 1; three gates are thus bounded by the greatest error, 1. *)
+let rec echo (n : nat) (a : qubit) : unit ! 'e =
+  match n with 0 -> () | m + 1 -> (perform H a; echo m a)
+
+let echoes (a : qubit) : unit ! 1 = echo 3 a
+
+(* Correctly rejected by the typechecker: two more CNOT gates introduce 0.013
+   since the entangling, over the budget of the pair:
+
+     Typing error: Variable `fresh` is unboxed with grade `0.013` accumulated
+       since it was bound, which is not below its box grade `0.01`
+       ...
+       Note: the resource inequality `0.013 <= 0.01` does not hold
+*)
+(*
+let repeated (a : qubit) (b : qubit) =
+  let fresh = perform Entangle () in
+  perform H a;
+  perform CNOT (a, b);
+  perform CNOT (a, b);
+  perform CNOT (a, b);
+  unbox fresh as pair in
+  perform Teleport (pair, b)
+*)
+
+(* Correctly rejected by the typechecker: the loop of Hadamard gates introduces
+   an error of 1, the greatest, which no budget below 1 admits:
+
+     Typing error: Variable `fresh` is unboxed with grade `1` accumulated
+       since it was bound, which is not below its box grade `0.01`
+       ...
+       Note: the resource inequality `1 <= 0.01` does not hold
+*)
+(*
+let echoed (a : qubit) (b : qubit) =
+  let fresh = perform Entangle () in
+  echo 3 a;
+  unbox fresh as pair in
+  perform Teleport (pair, b)
+*)
+
+(* Correctly rejected by the typechecker: the pair unboxed before the CNOT gate
+   is kept across it:
+
+     Typing error: Variable `pair` is used with grade `0.004` accumulated since
+       it was bound, but its type `pair` is not eternal
+       ...
+       Note: the resource inequality `0.004 <= 0` does not hold
+*)
+(*
+let kept (a : qubit) (b : qubit) =
+  let fresh = perform Entangle () in
+  unbox fresh as pair in
+  perform CNOT (a, b);
+  perform Teleport (pair, b)
+*)
+
+run teleported (Qubit 0i) (Qubit 1i)
+run waited (Qubit 0i) (Qubit 1i)
+run echoes (Qubit 0i)

@@ -1,0 +1,7 @@
+(* Run this test with the 'error-bounds' grade algebra, e.g.
+
+     ./tempore --grades error-bounds tests/literals_reject_error_bounds.tpe
+
+   Rejected: an error bound is at most 1. *)
+
+let claim () = box 1.5 1

@@ -6,10 +6,10 @@
     {!RegularTraceLanguagesPlain}, {!RegularTraceLanguagesRational},
     {!BankedRegexGrades}, {!BankedRegexGradesRational}, {!TimedRegexGrades},
     {!LatticeGrades}, {!EnergyGrades}, {!WatermarkGrades}, {!CallTimeSetGrades},
-    {!ModeSwitchCostGrades}, {!ModeTimeGrades}, {!CountGrades} and
-    {!InterArrivalGrades}, built with the constructions of {!GradeConstructions}
-    and {!SummaryTerms}, and listed in {!GradeRegistry}; the modules of the
-    regular trace languages implement the same grade algebra.
+    {!ModeSwitchCostGrades}, {!ModeTimeGrades}, {!CountGrades}, {!ErrorGrades}
+    and {!InterArrivalGrades}, built with the constructions of
+    {!GradeConstructions} and {!SummaryTerms}, and listed in {!GradeRegistry};
+    the modules of the regular trace languages implement the same grade algebra.
 
     {2 Laws}
 
