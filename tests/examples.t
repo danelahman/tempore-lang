@@ -569,19 +569,13 @@ tests show those runs in detail.
   ../examples/error_bounds/teleportation.tpe
   ======================================================================
   === Run 1 ===
-  return ()
+  return (Qubit 1i)
   State: [
-    { resource_0 ↦ Pair 0i ! 0.01 }
+    { resource_0 ↦ Pair 1i ! 0.01 },
+    0.005
   ]
   
   === Run 2 ===
-  return ()
-  State: [
-    { resource_0 ↦ Pair 0i ! 0.01 },
-    0.002
-  ]
-  
-  === Run 3 ===
   return ()
   State: []
   
