@@ -12,16 +12,9 @@
   "mounts": [
     "source=tempore-build,target=${containerWorkspaceFolder}/_build,type=volume",
     "source=tempore-arduino,target=${containerWorkspaceFolder}/_arduino,type=volume",
-    "source=tempore-opentrons,target=${containerWorkspaceFolder}/_opentrons,type=volume",
-    "source=claude-code-config,target=/home/dev/.claude,type=volume"
+    "source=tempore-opentrons,target=${containerWorkspaceFolder}/_opentrons,type=volume"
   ],
-  "features": {
-    "ghcr.io/anthropics/devcontainer-features/claude-code:1.0": {}
-  },
-  "containerEnv": {
-    "CLAUDE_CONFIG_DIR": "/home/dev/.claude"
-  },
-  "postCreateCommand": "sudo chown dev:dev _build _arduino _opentrons && make && sudo chown -R dev:dev /home/dev/.claude",
+  "postCreateCommand": "sudo chown dev:dev _build _arduino _opentrons && make",
   "customizations": {
     "vscode": {
       "extensions": [
