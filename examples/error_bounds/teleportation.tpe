@@ -47,6 +47,20 @@ let teleport (src1 : [0.01]qubit) (tgt1 : [0.01]qubit) =
   unbox tgt3 as g3 in
   perform CondX (m2, g3)
 
+(* Correctly accepted by the typechecker: the same program with the operations
+   nested in one another; tgt2 waits through the same 0.008 of error, and
+   teleport_inlined has the type of teleport. *)
+let teleport_inlined (src1 : [0.01]qubit) (tgt1 : [0.01]qubit) =
+  let (tmp1, tgt2) =
+    perform CX ((unbox (perform H (unbox (perform Alloc ())))), (unbox tgt1)) in
+  let (src2, tmp2) =
+    perform CX ((unbox src1), (unbox tmp1)) in
+  let tgt3 =
+    perform CondZ ((perform Measure (unbox (perform H (unbox src2)))), (unbox tgt2)) in
+  let tgt4 =
+    perform CondX ((perform Measure (unbox tmp2)), (unbox tgt3)) in
+  tgt4
+
 (* Correctly accepted by the typechecker: the grade e of a loop of Hadamard
    gates on one qubit satisfies 0.001 · e <= e, which holds only at 1, as the
    sum saturates at 1; three gates are thus bounded by the greatest error, 1. *)
@@ -80,6 +94,31 @@ let both_measured_first (src1 : [0.01]qubit) (tgt1 : [0.01]qubit) =
   unbox tgt2 as g2 in let tgt3 = perform CondZ (m1, g2) in
   unbox tgt3 as g3 in
   perform CondX (m2, g3)
+*)
+
+(* Correctly rejected by the typechecker: the same order of measurements in
+   the nested form, with the same error:
+
+     Typing error: Variable `tgt2` is unboxed with grade `0.011` accumulated
+       since it was bound, which is not below its box grade `0.01`
+       ...
+       Note: the resource inequality `0.011 <= 0.01` does not hold
+*)
+(*
+let both_measured_first_inlined (src1 : [0.01]qubit) (tgt1 : [0.01]qubit) =
+  let (tmp1, tgt2) =
+    perform CX ((unbox (perform H (unbox (perform Alloc ())))), (unbox tgt1)) in
+  let (src2, tmp2) =
+    perform CX ((unbox src1), (unbox tmp1)) in
+  let m1 =
+    perform Measure (unbox (perform H (unbox src2))) in
+  let m2 =
+    perform Measure (unbox tmp2) in
+  let tgt3 =
+    perform CondZ (m1, (unbox tgt2)) in
+  let tgt4 =
+    perform CondX (m2, (unbox tgt3)) in
+  tgt4
 *)
 
 (* Correctly rejected by the typechecker: classical processing of 3 time units
