@@ -1,6 +1,6 @@
-(* Quantum teleportation over an entangled pair, which is in reach only while
-   the error the gates and the waits introduce since its creation is within
-   its budget.
+(* Quantum teleportation in the style of Guppy (Koch et al., arXiv:2510.12582),
+   with classically controlled corrections, each qubit a gate returns being in
+   reach only while the error introduced since is within its budget.
    No linear typing in Tempore, just demonstrating error bounds grade algebra.
 
    Run this example with the 'error-bounds' grade algebra, e.g.
@@ -15,99 +15,108 @@
 
 (* A grade bounds the error a computation introduces into the state of the
    device, idle qubits included: a delay d introduces d/1000, as idle qubits
-   decohere. A data qubit is an eternal handle; a pair is noneternal, and is
-   kept across operations only inside its box. *)
-type qubit = Qubit of int
-noneternal type pair = Pair of int
+   decohere. A gate takes its qubits and returns them, each boxed at '0.01',
+   its error budget: the next operation on a qubit follows while at most 0.01
+   of error has accumulated since. A qubit is noneternal, and is kept across
+   operations only inside its box. *)
+noneternal type qubit = Qubit of int
 
-(* Entangling, a Hadamard and a CNOT gate, introduces 0.006, more than the
-   0.005 of the two gates, and creates a pair boxed at '0.01', usable while
-   the operations and delays since its creation introduce an error of at most
-   0.01. Teleporting, a CNOT and a Hadamard gate followed by corrections,
-   introduces 0.008 and returns the qubit that holds the state. *)
-operation Entangle : unit ~> [0.01]pair ! 0.006
-default Entangle () = box 0.01 (Pair 1i)
+(* A measurement consumes a qubit and returns an eternal outcome. The
+   classically controlled gates CondZ and CondX apply Z and X to the qubit if
+   the outcome given is true. *)
+operation Alloc   : unit          ~> [0.01]qubit               ! 0.001
+operation H       : qubit         ~> [0.01]qubit               ! 0.001
+operation CX      : qubit * qubit ~> [0.01]qubit * [0.01]qubit ! 0.004
+operation Measure : qubit         ~> bool                      ! 0.003
+operation CondZ   : bool * qubit  ~> [0.01]qubit               ! 0.001
+operation CondX   : bool * qubit  ~> [0.01]qubit               ! 0.001
 
-operation H : qubit ~> unit ! 0.001
-default H q = ()
-
-operation CNOT : qubit * qubit ~> unit ! 0.004
-default CNOT (q, r) = ()
-
-operation Teleport : pair * qubit ~> qubit ! 0.008
-default Teleport (Pair n, q) = Qubit n
-
-(* Correctly accepted by the typechecker: a Hadamard gate preparing the state
-   and a wait of 5 time units for the receiver introduce 0.001 + 5/1000 =
-   0.006 since the entangling, within the budget of the pair; in all,
-   teleported : qubit → qubit ! 0.02. *)
-let teleported (a : qubit) =
-  let fresh = perform Entangle () in
-  perform H a;
-  delay 5;
-  unbox fresh as pair in
-  perform Teleport (pair, a)
+(* Correctly accepted by the typechecker: each correction follows its
+   measurement, and the most error a qubit waits through, tgt2 across CX, H
+   and Measure, is 0.004 + 0.001 + 0.003 = 0.008, within its budget; in all,
+   teleport : [0.01]qubit → ([0.01]qubit → [0.01]qubit ! 0.019). *)
+let teleport (src1 : [0.01]qubit) (tgt1 : [0.01]qubit) =
+  let tmp1 = perform Alloc () in
+  unbox tmp1 as t1 in let tmp2 = perform H t1 in
+  unbox tmp2 as t2 in unbox tgt1 as g1 in let (tmp3, tgt2) = perform CX (t2, g1) in
+  unbox src1 as s1 in unbox tmp3 as t3 in let (src2, tmp4) = perform CX (s1, t3) in
+  unbox src2 as s2 in let src3 = perform H s2 in
+  unbox src3 as s3 in let m1 = perform Measure s3 in
+  unbox tgt2 as g2 in let tgt3 = perform CondZ (m1, g2) in
+  unbox tmp4 as t4 in let m2 = perform Measure t4 in
+  unbox tgt3 as g3 in
+  perform CondX (m2, g3)
 
 (* Correctly accepted by the typechecker: the grade e of a loop of Hadamard
-   gates satisfies 0.001 · e <= e, which holds only at 1, as the sum saturates
-   at 1; three gates are thus bounded by the greatest error, 1. *)
-let rec echo (n : nat) (a : qubit) : unit ! 'e =
-  match n with 0 -> () | m + 1 -> (perform H a; echo m a)
+   gates on one qubit satisfies 0.001 · e <= e, which holds only at 1, as the
+   sum saturates at 1; three gates are thus bounded by the greatest error, 1. *)
+let rec rotations (n : nat) (q : [0.01]qubit) : [0.01]qubit ! 'e =
+  match n with
+  | 0 -> q
+  | m + 1 -> (unbox q as r in let q' = perform H r in rotations m q')
 
-let echoes (a : qubit) : unit ! 1 = echo 3 a
+let rotated () : [0.01]qubit ! 1 =
+  let q = perform Alloc () in
+  rotations 3 q
 
-(* Correctly rejected by the typechecker: a wait of 10 time units introduces
-   0.01, so that the gate and the wait introduce 0.001 + 10/1000 = 0.011 since
-   the entangling, over the budget of the pair:
+(* Correctly rejected by the typechecker: both measurements precede both
+   corrections, so that tgt2 waits through 0.004 + 0.001 + 0.003 + 0.003 =
+   0.011 of error, over its budget:
 
-     Typing error: Variable `fresh` is unboxed with grade `0.011` accumulated
+     Typing error: Variable `tgt2` is unboxed with grade `0.011` accumulated
        since it was bound, which is not below its box grade `0.01`
        ...
        Note: the resource inequality `0.011 <= 0.01` does not hold
 *)
 (*
-let waited_long (a : qubit) =
-  let fresh = perform Entangle () in
-  perform H a;
-  delay 10;
-  unbox fresh as pair in
-  perform Teleport (pair, a)
+let both_measured_first (src1 : [0.01]qubit) (tgt1 : [0.01]qubit) =
+  let tmp1 = perform Alloc () in
+  unbox tmp1 as t1 in let tmp2 = perform H t1 in
+  unbox tmp2 as t2 in unbox tgt1 as g1 in let (tmp3, tgt2) = perform CX (t2, g1) in
+  unbox src1 as s1 in unbox tmp3 as t3 in let (src2, tmp4) = perform CX (s1, t3) in
+  unbox src2 as s2 in let src3 = perform H s2 in
+  unbox src3 as s3 in let m1 = perform Measure s3 in
+  unbox tmp4 as t4 in let m2 = perform Measure t4 in
+  unbox tgt2 as g2 in let tgt3 = perform CondZ (m1, g2) in
+  unbox tgt3 as g3 in
+  perform CondX (m2, g3)
 *)
 
-(* Correctly rejected by the typechecker: three CNOT gates with a second qubit
-   introduce 0.013 since the entangling, over the budget of the pair:
+(* Correctly rejected by the typechecker: classical processing of 3 time units
+   between the first measurement and its correction introduces 3/1000, so that
+   tgt2 waits through 0.004 + 0.001 + 0.003 + 3/1000 = 0.011 of error, over its
+   budget:
 
-     Typing error: Variable `fresh` is unboxed with grade `0.013` accumulated
+     Typing error: Variable `tgt2` is unboxed with grade `0.011` accumulated
        since it was bound, which is not below its box grade `0.01`
        ...
-       Note: the resource inequality `0.013 <= 0.01` does not hold
+       Note: the resource inequality `0.011 <= 0.01` does not hold
 *)
 (*
-let overgated (a : qubit) (b : qubit) =
-  let fresh = perform Entangle () in
-  perform H a;
-  perform CNOT (a, b);
-  perform CNOT (b, a);
-  perform CNOT (a, b);
-  unbox fresh as pair in
-  perform Teleport (pair, a)
+let slow (src1 : [0.01]qubit) (tgt1 : [0.01]qubit) =
+  let tmp1 = perform Alloc () in
+  unbox tmp1 as t1 in let tmp2 = perform H t1 in
+  unbox tmp2 as t2 in unbox tgt1 as g1 in let (tmp3, tgt2) = perform CX (t2, g1) in
+  unbox src1 as s1 in unbox tmp3 as t3 in let (src2, tmp4) = perform CX (s1, t3) in
+  unbox src2 as s2 in let src3 = perform H s2 in
+  unbox src3 as s3 in let m1 = perform Measure s3 in delay 3;
+  unbox tgt2 as g2 in let tgt3 = perform CondZ (m1, g2) in
+  unbox tmp4 as t4 in let m2 = perform Measure t4 in
+  unbox tgt3 as g3 in
+  perform CondX (m2, g3)
 *)
 
-(* Correctly rejected by the typechecker: the pair unboxed before the Hadamard
-   gate is kept across it:
+(* Correctly rejected by the typechecker: the qubit unboxed before the
+   Hadamard gate is measured after it, in place of the qubit the gate
+   returns:
 
-     Typing error: Variable `pair` is used with grade `0.001` accumulated since
-       it was bound, but its type `pair` is not eternal
+     Typing error: Variable `s1` is used with grade `0.001` accumulated since
+       it was bound, but its type `qubit` is not eternal
        ...
        Note: the resource inequality `0.001 <= 0` does not hold
 *)
 (*
-let kept (a : qubit) =
-  let fresh = perform Entangle () in
-  unbox fresh as pair in
-  perform H a;
-  perform Teleport (pair, a)
+let kept (src1 : [0.01]qubit) =
+  unbox src1 as s1 in let src2 = perform H s1 in
+  perform Measure s1
 *)
-
-run teleported (Qubit 0i)
-run echoes (Qubit 0i)
