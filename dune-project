@@ -47,4 +47,4 @@
   (ocamlformat
    (and
     :with-dev-setup
-    (= 0.29.0)))))
+    (= 0.30.0)))))
